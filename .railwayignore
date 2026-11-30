@@ -1,2 +1,6 @@
-demo/
-test/
+deck/
+docs/
+__pycache__/
+*.pyc
+.env
+venv/

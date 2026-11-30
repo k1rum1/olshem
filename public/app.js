@@ -1,547 +1,495 @@
-import { generateDemo, analyze, recommendHours, simulateSwitch, toCSV, parseCSV, parseTable, FAIL } from './engine.js';
-import { readXlsx } from './xlsx.js';
-import { renderBook } from './book.js';
-import { STR, pct } from './i18n.js';
+import { analyze, normalizeParams, summarizeIssues, ISSUE_TITLES, PARAM_LIMITS } from './engine.js';
+import { PROFILES, PARAM_LABELS } from './profiles.js';
+import { SAMPLES } from './samples.js';
 
-const BOOK_COLORS = ['#1F4FC1', '#C26A00', '#009682'];
-const store = {
-  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch { /* приватный режим */ } },
+const MAX_ROUNDS = 3; // сколько раз ИИ может исправлять текст после проверки правилами
+const STEP_MS = 120; // пауза между фразами при «чтении» листа
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+};
+
+// Значки профилей: постоянные строки, не данные пользователя.
+const ICONS = {
+  reading: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h11M4 18h7"/></svg>',
+  attention: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>',
+  memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><path d="M13 7.5h7M4 16.5h7"/></svg>',
 };
 
 const state = {
-  lang: store.get('olshem.lang') === 'kz' ? 'kz' : 'ru',
-  full: null, ds: null, an: null, district: 'all', cache: new Map(),
-  openSchool: null, sim: null,
-  hours: { total: null, maxChange: 0.35 },
-  openTopic: null,
-  uploadMsg: null,
+  profileId: 'attention',
+  params: { ...PROFILES.find((x) => x.id === 'attention').params },
+  ai: false,
+  busy: false,
+  original: null, // { text, result }
+  adapted: null, // { text, result, source }
 };
+let timers = [];
 
-const T = () => STR[state.lang];
-const $ = (s, el = document) => el.querySelector(s);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt1 = (x) => (Math.abs(x) < 0.05 ? '≈0' : (x > 0 ? '+' : '−') + Math.abs(x).toFixed(1));
-const topicName = (id) => {
-  const t = state.ds.topics.find((x) => x.id === id);
-  return t ? (state.lang === 'kz' ? t.kz : t.ru) : id;
-};
-const bookColor = (id) => BOOK_COLORS[state.an.books.indexOf(id) % BOOK_COLORS.length];
+// ---------- ученик ----------
+// Имя и заключение ПМПК хранятся в localStorage этого браузера.
+// В ИИ они уходят только с запросом советов (/api/review). В запросе /api/adapt их нет.
 
-function load(ds) {
-  state.full = ds;
-  state.cache.clear();
-  state.district = 'all';
-  state.sim = null;
-  applyDistrict();
+const STUDENT_KEY = 'olshem.student';
+
+function loadStudent() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STUDENT_KEY) || '{}');
+    $('student-name').value = typeof saved.name === 'string' ? saved.name : '';
+    $('student-note').value = typeof saved.note === 'string' ? saved.note : '';
+  } catch {
+    // хранилище недоступно: поля просто остаются пустыми
+  }
 }
 
-function applyDistrict() {
-  const d = state.district;
-  state.ds = d === 'all' ? state.full : { ...state.full, rows: state.full.rows.filter((r) => r.district === d) };
-  if (!state.cache.has(d)) state.cache.set(d, analyze(state.ds));
-  state.an = state.cache.get(d);
-  state.hours.total = null;
-  state.openTopic = null;
-  state.openSchool = null;
+function saveStudent() {
+  try {
+    localStorage.setItem(STUDENT_KEY, JSON.stringify({ name: $('student-name').value, note: $('student-note').value }));
+  } catch {
+    // без хранилища данные живут до закрытия вкладки
+  }
 }
 
-// ---------- каркас ----------
-const ROUTES = ['overview', 'topics', 'books', 'schools', 'data', 'report', 'book'];
-function route() {
-  const r = location.hash.replace('#', '').split('/')[0];
-  return ROUTES.includes(r) ? r : 'overview';
+// ---------- профиль ----------
+
+function renderProfiles() {
+  const box = $('profiles');
+  box.replaceChildren();
+  for (const p of PROFILES) {
+    const btn = el('button', 'profile');
+    btn.type = 'button';
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(p.id === state.profileId));
+    const ico = el('span', 'ico');
+    ico.innerHTML = ICONS[p.id] || '';
+    ico.setAttribute('aria-hidden', 'true');
+    const body = el('span');
+    body.append(el('b', null, p.title), el('small', null, p.note));
+    btn.append(ico, body);
+    btn.addEventListener('click', () => selectProfile(p.id));
+    box.append(btn);
+  }
 }
 
-function renderNav() {
-  const r = route();
-  $('#nav').innerHTML = ROUTES.map((k) => `<a href="#${k}" class="${k === 'book' ? 'nav-book' : ''}" ${k === r ? 'aria-current="page"' : ''}>${esc(T().nav[k])}</a>`).join('');
-  $('[data-t="tagline"]').textContent = T().tagline;
-  $('#lang').textContent = T().lang;
-  document.documentElement.lang = state.lang === 'kz' ? 'kk' : 'ru';
+function renderDials() {
+  const box = $('dials');
+  box.replaceChildren();
+  for (const key of Object.keys(PARAM_LABELS)) {
+    const [min, max] = PARAM_LIMITS[key];
+    const label = PARAM_LABELS[key];
+    const dial = el('div', 'dial');
+    dial.title = label.hint;
+    const val = el('div', 'val');
+    const minus = el('button', null, '−');
+    const plus = el('button', null, '+');
+    const out = el('output', null, String(state.params[key]));
+    minus.type = plus.type = 'button';
+    minus.setAttribute('aria-label', `${label.title}: меньше`);
+    plus.setAttribute('aria-label', `${label.title}: больше`);
+    const sync = () => {
+      out.textContent = String(state.params[key]);
+      minus.disabled = state.params[key] <= min;
+      plus.disabled = state.params[key] >= max;
+    };
+    const bump = (delta) => {
+      state.params[key] = Math.min(max, Math.max(min, state.params[key] + delta));
+      sync();
+      recheck();
+    };
+    minus.addEventListener('click', () => bump(-1));
+    plus.addEventListener('click', () => bump(1));
+    val.append(minus, out, plus);
+    dial.append(val, el('span', null, label.title));
+    sync();
+    box.append(dial);
+  }
 }
 
-function header(title, lead) {
-  const { ds, an } = state;
-  const subject = state.lang === 'kz' ? ds.meta.subjectKz : ds.meta.subjectRu;
-  const districts = [...new Set(state.full.rows.map((r) => r.district))];
-  const picker = districts.length > 1 ? `<label class="district">${esc(T().district)}
-      <select id="district">${['all', ...districts].map((d) => `<option value="${esc(d)}" ${d === state.district ? 'selected' : ''}>${esc(d === 'all' ? T().allRegion : d)}</option>`).join('')}</select></label>` : '';
-  return `
-    <p class="context"><span class="subject">${esc(subject)}${ds.meta.year ? `, ${esc(ds.meta.year)}` : ''}</span>${picker}
-      <span class="badge ${ds.meta.demo ? 'demo' : 'own'}">${esc(ds.meta.demo ? T().demoBadge : T().ownBadge)}</span></p>
-    <h1>${esc(title)}</h1>
-    ${lead ? `<p class="lead">${esc(lead)}</p>` : ''}
-    <p class="counts">${esc(T().counts(an.n))}</p>`;
+function selectProfile(id) {
+  const profile = PROFILES.find((p) => p.id === id);
+  state.profileId = id;
+  state.params = { ...profile.params };
+  renderProfiles();
+  renderDials();
+  recheck();
 }
 
-function render() {
-  renderNav();
-  const r = route();
-  if (r === 'book') {
-    renderBook($('#main'), state.lang, location.hash.split('/')[1]);
+// ---------- материал ----------
+
+const SHORT = { plan: 'План', math: 'Задача', water: 'Текст', lab: 'Инструкция' };
+
+function renderSamples() {
+  const box = $('samples');
+  box.replaceChildren();
+  const active = currentSample();
+  const items = [...SAMPLES.map((s) => ({ id: s.id, title: SHORT[s.id] || s.title, full: s.title })), { id: '', title: 'Свой', full: 'Свой материал' }];
+  for (const item of items) {
+    const chip = el('button', 'chip', item.title);
+    chip.type = 'button';
+    chip.title = item.full;
+    chip.setAttribute('aria-pressed', String(active ? active.id === item.id : item.id === ''));
+    chip.addEventListener('click', () => {
+      const sample = SAMPLES.find((s) => s.id === item.id);
+      $('text').value = sample ? sample.text : '';
+      clearResult();
+      renderSamples();
+      syncButtons();
+      if (!sample) $('text').focus();
+    });
+    box.append(chip);
+  }
+}
+
+function currentSample() {
+  const text = $('text').value.trim();
+  return SAMPLES.find((s) => s.text.trim() === text) || null;
+}
+
+function syncButtons() {
+  const hasText = $('text').value.trim().length > 0;
+  $('check').disabled = state.busy || !hasText;
+  $('adapt').disabled = state.busy || !hasText || !state.ai;
+  const sample = currentSample();
+  const example = $('example');
+  example.hidden = !(sample && sample.adapted);
+  example.disabled = state.busy;
+  $('adapt-hint').textContent = state.ai
+    ? 'ИИ даст советы по плану и может переписать задания. Правила проверят результат.'
+    : '';
+}
+
+// ---------- результат ----------
+
+// Трудная фраза — та, что выходит хотя бы за один предел профиля.
+function hardCount(result) {
+  const c = result.count;
+  return c.stumble + c.lost + c.faded;
+}
+
+function verdict(result) {
+  if (!result.total) return 'В материале нет фраз';
+  if (!hardCount(result)) return 'По шести правилам замечаний нет';
+  const first = result.sentences.filter((s) => s.kind !== 'heading').findIndex((s) => s.status !== 'ok');
+  return `Первая трудная фраза — ${first + 1}-я`;
+}
+
+function renderFigure(caption, source, result, animate) {
+  const hard = hardCount(result);
+  const share = result.total ? hard / result.total : 0;
+  const tone = hard === 0 ? 'good' : share <= 1 / 3 ? 'mid' : 'bad';
+  const figure = el('div', `figure ${tone}`);
+  const cap = el('div', 'cap');
+  cap.append(el('span', null, caption));
+  if (source) cap.append(el('span', null, source));
+  const number = el('div', 'num', `${hard} из ${result.total}`);
+  const bar = el('div', 'bar');
+  const fill = el('i');
+  bar.append(fill);
+  bar.setAttribute('aria-hidden', 'true');
+  figure.append(cap, number, el('div', 'unit', 'фраз выходят за пределы анкеты'), bar, el('div', 'verdict', verdict(result)),
+    el('div', 'limit', 'Правила видят не всё. Смысл и темп оценивает педагог'));
+  figure.setAttribute('role', 'group');
+  figure.setAttribute('aria-label', `${caption}: ${hard} из ${result.total} фраз выходят за пределы анкеты. ${verdict(result)}`);
+
+  // полоска показывает долю фраз, которые укладываются в пределы
+  const value = String(1 - share);
+  if (animate && !calm.matches) {
+    requestAnimationFrame(() => requestAnimationFrame(() => fill.style.setProperty('--v', value)));
+  } else {
+    fill.style.transition = 'none';
+    fill.style.setProperty('--v', value);
+  }
+  return figure;
+}
+
+function renderSheet(result, animate, mini) {
+  const sheet = el('article', mini ? 'sheet read mini' : 'sheet read');
+
+  const c = result.count;
+  const path = el('div', 'path');
+  path.setAttribute('role', 'img');
+  path.setAttribute('aria-label', `Путь по материалу: пройдёт ${c.ok}, споткнётся ${c.stumble}, потеряет нить ${c.lost}, не дочитает ${c.faded}`);
+  sheet.append(path);
+
+  const material = el('div', 'material');
+  const steps = []; // что открывать по очереди
+  result.sentences.forEach((s) => {
+    if (s.kind === 'heading' && !s.issues.length) {
+      material.append(el('h4', null, s.text));
+      return;
+    }
+    const line = el('div', `line ${s.status}`);
+    line.append(el('span', 'txt', (s.marker ? `${s.marker} ` : '') + s.text));
+    if (s.issues.length) {
+      const why = el('ul', 'why');
+      for (const issue of s.issues) {
+        const li = el('li', null, `${issue.message}. `);
+        li.append(el('span', null, issue.fix));
+        why.append(li);
+      }
+      line.append(why);
+    }
+    const dot = s.kind === 'heading' ? null : el('i');
+    if (dot) path.append(dot);
+    material.append(line);
+    steps.push({ line, dot, status: s.status });
+  });
+  sheet.append(material);
+
+  const fixes = el('div', 'fixes');
+  if (mini) fixes.hidden = true;
+  fixes.append(el('h4', null, 'Что поправить'));
+  if (!result.fixes.length && !result.tips.length) {
+    fixes.append(el('p', 'clean', 'По правилам этого профиля замечаний нет.'));
+  } else {
+    const list = el('ul');
+    for (const f of result.fixes) list.append(el('li', null, `${ISSUE_TITLES[f.type]}: ${f.count}. ${f.fix}`));
+    for (const tip of result.tips) list.append(el('li', null, tip));
+    fixes.append(list);
+  }
+  sheet.append(fixes);
+
+  if (animate && !calm.matches) {
+    for (const step of steps) step.line.classList.add('pending');
+    steps.forEach((step, i) => {
+      timers.push(setTimeout(() => {
+        if (i > 0) steps[i - 1].line.classList.remove('now');
+        step.line.classList.remove('pending');
+        step.line.classList.add('now');
+        if (step.dot) step.dot.className = step.status;
+      }, 350 + i * STEP_MS));
+    });
+    timers.push(setTimeout(() => {
+      if (steps.length) steps[steps.length - 1].line.classList.remove('now');
+    }, 350 + steps.length * STEP_MS + 200));
+  } else {
+    for (const step of steps) if (step.dot) step.dot.className = step.status;
+  }
+  return sheet;
+}
+
+function renderResult(animate) {
+  for (const t of timers) clearTimeout(t);
+  timers = [];
+  const sheets = $('compare');
+  sheets.replaceChildren();
+  if (!state.original) {
+    $('result-card').hidden = true;
     return;
   }
-  const view = { overview, topics, books, schools, data, report }[r];
-  $('#main').innerHTML = view();
-  bind[r]?.();
-  $('#district')?.addEventListener('change', (e) => { state.district = e.target.value; applyDistrict(); render(); $('#district')?.focus(); });
-}
-
-// ---------- обзор ----------
-function hardTopics() {
-  return state.an.topicStats.filter((t) => t.hard).sort((a, b) => a.mean - b.mean);
-}
-
-function rec() {
-  return recommendHours(state.an, { total: state.hours.total ?? undefined, maxChange: state.hours.maxChange });
-}
-
-function bookStory() {
-  const tb = state.an.textbooks;
-  const byRaw = [...tb].sort((a, b) => b.raw - a.raw);
-  const byAdj = [...tb].sort((a, b) => b.adj - a.adj);
-  return { byRaw, byAdj, rawTop: byRaw[0], adjTop: byAdj[0], adjBottom: byAdj[byAdj.length - 1] };
-}
-
-function overview() {
-  const t = T(), an = state.an;
-  const hard = hardTopics();
-  const findings = [];
-  for (const h of hard.slice(0, 3)) {
-    let s = t.fHard(topicName(h.id), h.mean, h.fail);
-    if (h.root) s += ' ' + t.fRoot(topicName(h.id), topicName(h.root.topic), h.root.rr);
-    findings.push({ text: s, href: `#topics`, topic: h.id });
-  }
-  const hm = hard.find((h) => an.mentors[h.id]);
-  if (hm) findings.push({ text: t.fMentor(topicName(hm.id), an.mentors[hm.id].school), href: '#schools' });
-  if (an.books.length > 1) {
-    const b = bookStory();
-    findings.push({ text: b.rawTop.id !== b.adjTop.id ? t.fBook(b.rawTop.id, b.adjTop.id) : t.fBookSame(b.adjTop.id), href: '#books' });
-  }
-
-  return `
-    ${header(t.ovTitle(hard.length), t.ovLead(an.overall, an.failOverall))}
-    <section class="sheet">
-      <h2>${esc(t.ovChart)}</h2>
-      ${barChart()}
-    </section>
-    <section class="findings">
-      <h2>${esc(t.findings)}</h2>
-      <ol>${findings.map((f) => `<li><p>${esc(f.text)}</p><a href="${f.href}" ${f.topic ? `data-open="${f.topic}"` : ''}>${esc(t.open)}</a></li>`).join('')}</ol>
-    </section>`;
-}
-
-function barChart() {
-  const t = T(), an = state.an;
-  return `<div class="bars" role="list">
-    <div class="bars-threshold" style="--x:${FAIL}%"><span>${esc(t.threshold)}</span></div>
-    ${an.topicStats.map((s, i) => `
-      <div class="bar-row ${s.hard ? 'is-hard' : ''}" role="listitem">
-        <span class="bar-label"><span class="num">${i + 1}</span>${esc(topicName(s.id))}</span>
-        <span class="bar-track" data-tip="${esc(`${topicName(s.id)}: ${pct(s.mean)}. ${t.col.fail}: ${pct(s.fail * 100)}. ${t.col.mastered}: ${pct(s.mastered * 100)}`)}">
-          <span class="bar" style="--w:${s.mean.toFixed(1)}%"></span>
-          <span class="bar-val" style="--w:${s.mean.toFixed(1)}%">${pct(s.mean)}</span>
-          ${s.hard ? `<span class="pen" style="--w:${s.mean.toFixed(1)}%"><svg viewBox="0 0 70 34" aria-hidden="true"><path d="M8 18c2-9 22-14 40-12 14 2 20 8 16 14-5 8-29 11-46 8C6 26 2 20 10 12"/></svg><em>${esc(state.lang === 'kz' ? `${pct(s.fail * 100)} үлгермеді` : `${pct(s.fail * 100)} не справились`)}</em></span>` : ''}
-        </span>
-      </div>`).join('')}
-  </div>`;
-}
-
-// ---------- темы ----------
-function topics() {
-  const t = T(), an = state.an;
-  return `
-    ${header(t.tpTitle, t.tpLead)}
-    <section class="sheet">
-      <table class="table topics">
-        <thead><tr><th>${t.col.topic}</th><th class="n">${t.col.mean}</th><th class="n">${t.col.fail}</th><th class="hide-s levels-h">${t.levels}</th><th class="n hide-s">${t.col.spread}</th><th class="n hide-s">${t.col.hours}</th></tr></thead>
-        <tbody>
-        ${an.topicStats.map((s, i) => `
-          <tr class="row ${s.hard ? 'is-hard' : ''} ${state.openTopic === s.id ? 'is-open' : ''}" data-topic="${s.id}" tabindex="0" aria-expanded="${state.openTopic === s.id}">
-            <td><span class="num">${i + 1}</span>${esc(topicName(s.id))}${s.hard ? ` <span class="flag">${t.hard}</span>` : ''}</td>
-            <td class="n">${pct(s.mean)}</td><td class="n ${s.fail >= 0.2 ? 'bad' : ''}">${pct(s.fail * 100)}</td>
-            <td class="hide-s">${levelsBar(s)}</td><td class="n hide-s">${s.schoolSpread.toFixed(1)}</td><td class="n hide-s">${s.hoursMedian}</td>
-          </tr>
-          ${state.openTopic === s.id ? `<tr class="detail"><td colspan="6">${topicDetail(s)}</td></tr>` : ''}`).join('')}
-        </tbody>
-      </table>
-      ${levelsLegend()}
-    </section>`;
-}
-
-function topicDetail(s) {
-  const t = T();
-  const maxH = Math.max(...s.hist);
-  const hist = s.hist.map((v, i) => {
-    const h = (v / maxH) * 100;
-    const fail = i * 10 < FAIL;
-    return `<span class="hb ${fail ? 'fail' : ''}" style="--h:${h.toFixed(1)}%" data-tip="${i * 10}–${i * 10 + (i === 9 ? 10 : 9)}%: ${v} ${t.students}"></span>`;
-  }).join('');
-  const lo = Math.min(...s.schoolMeans.map((x) => x.mean)), hi = Math.max(...s.schoolMeans.map((x) => x.mean));
-  const a = Math.floor((lo - 5) / 10) * 10, b = Math.ceil((hi + 5) / 10) * 10;
-  const dots = s.schoolMeans.map((x, i) => {
-    const bk = state.ds.rows.find((r) => r.school === x.school)?.textbook;
-    return `<span class="dot" style="--x:${(((x.mean - a) / (b - a)) * 100).toFixed(1)}%;--y:${[50, 22, 78][i % 3]}%;--c:${bookColor(bk)}" data-tip="${esc(`${x.school} (${t.textbook} ${bk}): ${pct(x.mean)}`)}"></span>`;
-  }).join('');
-  const root = s.root
-    ? t.rootText(topicName(s.root.topic), s.root.failGiven, s.root.failOtherwise)
-    : t.noRoot;
-  return `<div class="detail-grid">
-    <div><h3>${t.distTitle}</h3><div class="hist">${hist}</div><div class="hist-axis"><span>0%</span><span>50%</span><span>100%</span></div></div>
-    <div><h3>${t.schoolsTitle}</h3><div class="strip">${dots}</div><div class="hist-axis"><span>${a}%</span><span>${b}%</span></div>
-      ${legendBooks()}
-      <p>${esc(t.spreadText(s.schoolSpread))}</p></div>
-    <div><h3>${t.rootTitle}</h3><p>${esc(root)}</p>
-      <h3 class="gap">${state.lang === 'kz' ? 'Кімнен үйрену керек' : 'У кого учиться'}</h3>
-      <p>${esc(state.an.mentors[s.id] ? t.mentorText(state.an.mentors[s.id].school, state.an.mentors[s.id].va) : t.noMentor)}</p></div>
-  </div>`;
-}
-
-function levelsBar(s) {
-  const t = T();
-  const segs = s.bands.map((v, i) => `<span class="lv lv${i}" style="--w:${(v * 100).toFixed(2)}%"></span>`).join('');
-  const tip = t.levelNames.map((n, i) => `${n}: ${pct(s.bands[i] * 100)}`).join('; ');
-  return `<span class="levels" data-tip="${esc(tip)}" role="img" aria-label="${esc(tip)}">${segs}</span>`;
-}
-
-function levelsLegend() {
-  return `<p class="legend">${T().levelNames.map((n, i) => `<span><i class="lv lv${i}"></i>${esc(n)}</span>`).join('')}</p>`;
-}
-
-function legendBooks() {
-  return `<p class="legend">${state.an.books.map((b) => `<span><i style="--c:${bookColor(b)}"></i>${esc(T().textbook)} ${esc(b)}</span>`).join('')}</p>`;
-}
-
-// ---------- учебники ----------
-function books() {
-  const t = T(), an = state.an;
-  if (an.books.length < 2) return `${header(t.bkTitle, t.bkLead)}<p class="empty">${state.lang === 'kz' ? 'Салыстыру үшін кемінде екі оқулық керек.' : 'Для сравнения нужно хотя бы два учебника.'}</p>`;
-  const b = bookStory();
-  const vals = an.textbooks.flatMap((x) => [x.raw, x.adjLo, x.adjHi]);
-  const lo = Math.floor(Math.min(...vals) - 2), hi = Math.ceil(Math.max(...vals) + 2);
-  const X = (v) => (((v - lo) / (hi - lo)) * 100).toFixed(2);
-  const forest = b.byAdj.map((x) => `
-    <div class="forest-row">
-      <span class="forest-name" style="--c:${bookColor(x.id)}"><b>${esc(t.textbook)} ${esc(x.id)}</b><small>${esc(t.bkCard(x))}</small></span>
-      <span class="forest-track">
-        <span class="shift" style="--a:${X(Math.min(x.raw, x.adj))}%;--b:${X(Math.max(x.raw, x.adj))}%"></span>
-        <span class="ci" style="--a:${X(x.adjLo)}%;--b:${X(x.adjHi)}%;--c:${bookColor(x.id)}"></span>
-        <span class="mk raw" style="--x:${X(x.raw)}%" data-tip="${esc(`${t.bkRaw}: ${x.raw.toFixed(1)}%`)}"></span>
-        <span class="mk adj" style="--x:${X(x.adj)}%;--c:${bookColor(x.id)}" data-tip="${esc(`${t.bkAdj}: ${x.adj.toFixed(1)}% (${x.adjLo.toFixed(1)}–${x.adjHi.toFixed(1)})`)}"></span>
-      </span>
-    </div>`).join('');
-  const ticks = [];
-  for (let v = Math.ceil(lo / 2) * 2; v <= hi; v += 2) ticks.push(`<span style="--x:${X(v)}%">${v}%</span>`);
-  const maxAbs = Math.max(4, ...an.textbooks.flatMap((x) => Object.values(x.perTopic).map((p) => Math.abs(p.effect))));
-  const cell = (p) => {
-    const k = Math.min(1, Math.abs(p.effect) / maxAbs);
-    const sure = p.lo > 0 || p.hi < 0;
-    const col = p.effect >= 0 ? `rgba(31,79,193,${(0.08 + 0.6 * k).toFixed(2)})` : `rgba(194,65,12,${(0.08 + 0.55 * k).toFixed(2)})`;
-    return `<td class="n heat ${k > 0.55 ? 'strong' : ''}" style="--bg:${col}" data-tip="${esc(`${fmt1(p.effect)} ${t.points} (${fmt1(p.lo)}…${fmt1(p.hi)})`)}">${fmt1(p.effect)}${sure ? '<i class="sure" aria-label="уверенно"></i>' : ''}</td>`;
+  $('result-card').hidden = false;
+  const two = Boolean(state.adapted);
+  sheets.classList.toggle('two', two);
+  const column = (caption, source, result) => {
+    const col = el('div');
+    col.append(renderFigure(caption, source, result, animate), renderSheet(result, animate, false));
+    return col;
   };
-  const d = b.adjTop.adj - b.adjBottom.adj;
-  return `
-    ${header(t.bkTitle, t.bkLead)}
-    <section class="sheet">
-      <p class="verdict">${esc(t.bkVerdict(b.adjTop.id, b.adjBottom.id, d))}</p>
-      <div class="forest">${forest}<div class="forest-axis">${ticks.join('')}</div></div>
-      <p class="legend"><span><i class="o"></i>${esc(t.bkRaw)}</span><span><i></i>${esc(t.bkAdj)}</span><span><i class="ln"></i>${esc(t.bkCI)}</span></p>
-    </section>
-    <section class="sheet">
-      <h2>${esc(t.heatTitle)}</h2>
-      <p class="note">${esc(t.heatLead)}</p>
-      <div class="scroll"><table class="table heatmap">
-        <thead><tr><th>${t.col.topic}</th>${an.books.map((x) => `<th class="n">${esc(t.textbook)} ${esc(x)}</th>`).join('')}<th class="hide-s"></th></tr></thead>
-        <tbody>${state.ds.topics.map((tp) => {
-          const w = an.topicWinners[tp.id];
-          return `<tr><td>${esc(topicName(tp.id))}</td>${an.textbooks.map((x) => x.perTopic[tp.id] ? cell(x.perTopic[tp.id]) : '<td></td>').join('')}
-            <td class="hide-s win">${w && w.confident ? esc(t.winner(w.best)) : `<span class="muted">${esc(t.noWinner)}</span>`}</td></tr>`;
-        }).join('')}</tbody>
-      </table></div>
-    </section>
-    ${simulator()}`;
+  sheets.append(column(two ? 'Было' : 'Ваш план', '', state.original.result));
+  if (two) sheets.append(column('Стало', state.adapted.source, state.adapted.result));
 }
 
-function simulator() {
-  const t = T(), an = state.an;
-  const b = bookStory();
-  const sim0 = state.sim && an.books.includes(state.sim.from) && an.books.includes(state.sim.to) && state.sim.from !== state.sim.to
-    ? state.sim : { from: b.byAdj[b.byAdj.length - 1].id, to: b.adjTop.id };
-  if (sim0.from === sim0.to) return '';
-  const r = simulateSwitch(an, sim0.from, sim0.to);
-  if (!r || !r.schools) return '';
-  const opt = (sel) => an.books.map((x) => `<option value="${esc(x)}" ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
-  const maxAbs = Math.max(3, ...r.perTopic.map((p) => Math.max(Math.abs(p.lo), Math.abs(p.hi))));
-  const X = (v) => (50 + (v / maxAbs) * 50).toFixed(2);
-  const rows = r.perTopic.map((p) => {
-    const sure = p.lo > 0 ? 'up' : p.hi < 0 ? 'down' : '';
-    return `<div class="sim-row">
-      <span class="sim-name">${esc(topicName(p.id))}</span>
-      <span class="sim-track"><span class="sim-zero"></span>
-        <span class="sim-ci" style="--a:${X(p.lo)}%;--b:${X(p.hi)}%"></span>
-        <span class="sim-bar ${p.gain >= 0 ? 'pos' : 'neg'}" style="--a:${X(Math.min(0, p.gain))}%;--b:${X(Math.max(0, p.gain))}%" data-tip="${esc(`${fmt1(p.gain)} ${t.points} (${fmt1(p.lo)}…${fmt1(p.hi)})`)}"></span></span>
-      <span class="n ${sure}">${fmt1(p.gain)}</span>
-    </div>`;
-  }).join('');
-  return `<section class="sheet">
-    <h2>${esc(t.simTitle)}</h2>
-    <div class="sim-pick">${esc(t.simFrom)} <select id="simFrom">${opt(sim0.from)}</select> ${esc(t.simTo)} <select id="simTo">${opt(sim0.to)}</select></div>
-    <p class="verdict">${esc(t.simResult(r.schools, r.students, fmt1(r.gain)))}</p>
-    <div class="sim">${rows}</div>
-    <p class="note">${esc(t.simSure(r.sure, r.worse, r.perTopic.length))} ${esc(t.simNote)}</p>
-  </section>`;
+function clearResult() {
+  state.original = null;
+  state.adapted = null;
+  setProgress('');
+  $('advice').hidden = true;
+  renderResult(false);
 }
 
-// ---------- школы ----------
-function schools() {
-  const t = T(), an = state.an;
-  const list = an.schoolStats;
-  const maxAbs = Math.max(4, ...list.map((s) => Math.abs(s.va) + 1.96 * s.se));
-  const X = (v) => (50 + (v / maxAbs) * 50).toFixed(2);
-  const label = (s) => (s.va - 1.96 * s.se > 0 ? 'up' : s.va + 1.96 * s.se < 0 ? 'down' : '');
-  const rows = list.map((s) => {
-    const open = state.openSchool === s.school;
-    return `<tr class="row ${open ? 'is-open' : ''}" data-school="${esc(s.school)}" tabindex="0" aria-expanded="${open}">
-      <td><b>${esc(s.school)}</b><small class="sens">${esc(s.district)}, ${esc(t.textbook.toLowerCase())} ${esc(s.textbook)}</small></td>
-      <td class="n hide-s">${s.students}</td>
-      <td class="n">${pct(s.mean)}</td>
-      <td class="va-cell"><span class="va">
-        <span class="sim-zero"></span>
-        <span class="sim-ci" style="--a:${X(s.va - 1.96 * s.se)}%;--b:${X(s.va + 1.96 * s.se)}%"></span>
-        <span class="mk adj" style="--x:${X(s.va)}%;--c:${s.va >= 0 ? 'var(--pen)' : 'var(--red)'}" data-tip="${esc(`${fmt1(s.va)} ${t.scVaHint}`)}"></span>
-      </span></td>
-      <td class="n ${label(s)}">${fmt1(s.va)}</td>
-    </tr>
-    ${open ? `<tr class="detail"><td colspan="5">${schoolCard(s)}</td></tr>` : ''}`;
-  }).join('');
-  const hard = hardTopics();
-  const mentors = hard.map((h) => `<li><b>${esc(topicName(h.id))}</b> — ${esc(an.mentors[h.id] ? t.mentorText(an.mentors[h.id].school, an.mentors[h.id].va) : t.noMentor)}</li>`).join('');
-  return `
-    ${header(t.scTitle, t.scLead)}
-    ${hard.length ? `<section class="sheet"><h2>${esc(t.mentorsTitle)}</h2><ul class="method">${mentors}</ul></section>` : ''}
-    <section class="sheet">
-      <div class="scroll"><table class="table topics schools-table">
-        <thead><tr><th>${state.lang === 'kz' ? 'Мектеп' : 'Школа'}</th><th class="n hide-s">${state.lang === 'kz' ? 'Оқушы' : 'Учеников'}</th><th class="n">${t.col.mean}</th><th>${esc(t.scVa)}</th><th class="n">${esc(t.scVaHint)}</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table></div>
-      <p class="legend"><span><i style="--c:var(--pen)"></i>${esc(t.scAbove)}</span><span><i style="--c:var(--red)"></i>${esc(t.scBelow)}</span><span><i class="ln"></i>${esc(t.bkCI.replace('90', '95'))}</span></p>
-    </section>`;
+function setProgress(message, isError) {
+  const node = $('progress');
+  node.hidden = !message;
+  node.textContent = message;
+  node.classList.toggle('error', Boolean(isError));
 }
 
-function schoolCard(s) {
-  const t = T();
-  const items = state.ds.topics.map((tp) => ({ id: tp.id, ...s.perTopic[tp.id] })).filter((p) => Number.isFinite(p.va));
-  const maxAbs = Math.max(5, ...items.map((p) => Math.abs(p.va)));
-  const X = (v) => (50 + (v / maxAbs) * 50).toFixed(2);
-  const sorted = [...items].sort((a, b) => b.va - a.va);
-  const rows = items.map((p) => `<div class="sim-row">
-      <span class="sim-name">${esc(topicName(p.id))}</span>
-      <span class="sim-track"><span class="sim-zero"></span>
-        <span class="sim-bar ${p.va >= 0 ? 'pos' : 'neg'}" style="--a:${X(Math.min(0, p.va))}%;--b:${X(Math.max(0, p.va))}%" data-tip="${esc(`${fmt1(p.va)} ${t.points}`)}"></span></span>
-      <span class="n">${pct(p.mean)} <small class="muted">/ ${pct(p.expected)}</small></span>
-    </div>`).join('');
-  return `<h3>${esc(t.scCard(s.school))}</h3>
-    <p class="note">${esc(t.scBest(topicName(sorted[0].id)))}. ${esc(t.scWorst(topicName(sorted[sorted.length - 1].id)))}. ${state.lang === 'kz' ? 'Сан: нақты / күтілген.' : 'Цифры: факт / ожидалось.'}</p>
-    <div class="sim">${rows}</div>`;
+function toResult() {
+  $('result-card').scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'start' });
 }
 
-// ---------- часы ----------
-function hours() {
-  const t = T();
-  const r = rec();
-  const total = state.hours.total ?? r.totalNow;
-  const all = r.rows.flatMap((x) => [x.current, x.recommended]);
-  const minH = Math.max(0, Math.min(...all) - 2), maxH = Math.max(...all) + 2;
-  const X = (v) => (((v - minH) / (maxH - minH)) * 100).toFixed(2);
-  const rows = r.rows.map((x) => {
-    const st = state.an.topicStats.find((s) => s.id === x.id);
-    const per = (v) => v / x.current;
-    const sens = x.sensitive ? t.hrSensYes(per(Math.max(0, x.slopeLo)), per(x.slopeHi)) : t.hrSensNo;
-    const a = Math.min(x.current, x.recommended), b = Math.max(x.current, x.recommended);
-    return `<tr class="${st.hard ? 'is-hard' : ''}">
-      <td>${esc(topicName(x.id))}<small class="sens">${esc(t.hrSens)}: ${esc(sens)}</small></td>
-      <td class="dumb-cell"><span class="dumb">
-        <span class="seg ${x.delta > 0 ? 'up' : x.delta < 0 ? 'down' : ''}" style="--a:${X(a)}%;--b:${X(b)}%"></span>
-        <span class="mk cur" style="--x:${X(x.current)}%" data-tip="${esc(`${t.hrNow}: ${x.current}`)}"></span>
-        <span class="mk rec" style="--x:${X(x.recommended)}%" data-tip="${esc(`${t.hrRec}: ${x.recommended}`)}"></span>
-      </span></td>
-      <td class="n">${x.current}</td>
-      <td class="n strong">${x.recommended}${x.delta ? ` <span class="${x.delta > 0 ? 'up' : 'down'}">${x.delta > 0 ? '+' : '−'}${Math.abs(x.delta)}</span>` : ''}</td>
-      <td class="n hide-s" data-tip="${esc(`${fmt1(x.effectLo)}…${fmt1(x.effectHi)} ${t.points}`)}">${x.delta ? `${fmt1(x.effect)} ${t.points}` : '—'}</td>
-    </tr>`;
-  }).join('');
-  return `
-    ${header(t.hrTitle, t.hrLead)}
-    <section class="sheet">
-      <div class="controls">
-        <label>${esc(t.hrTotal)} <output id="totalOut">${total}</output>
-          <input type="range" id="total" min="${r.totalNow - 10}" max="${r.totalNow + 10}" value="${total}"></label>
-        <label>${esc(t.hrMax)} <output id="maxOut">±${Math.round(state.hours.maxChange * 100)}%</output>
-          <input type="range" id="maxc" min="0" max="60" step="5" value="${Math.round(state.hours.maxChange * 100)}"></label>
-      </div>
-      <p class="verdict">${esc(r.avgGain > 0.1 ? t.hrSummary(r.avgGain) : t.hrSummaryNeg)}</p>
-      <div class="scroll"><table class="table hours-table">
-        <thead><tr><th>${t.col.topic}</th><th class="dumb-head"><span class="legend"><span><i class="o"></i>${t.hrNow}</span><span><i></i>${t.hrRec}</span></span></th><th class="n">${t.hrNow}</th><th class="n">${t.hrRec}</th><th class="n hide-s">${t.hrEffect}</th></tr></thead>
-        <tbody>${rows}</tbody>
-        <tfoot><tr><td></td><td></td><td class="n">${r.totalNow}</td><td class="n strong">${r.totalRec}</td><td class="hide-s"></td></tr></tfoot>
-      </table></div>
-      <div class="actions after"><button class="btn" id="hrExport" type="button">${esc(state.lang === 'kz' ? 'Жоспарды Excel үшін жүктеп алу' : 'Скачать план часов для Excel')}</button></div>
-      <p class="note">${esc(t.hrNote)}</p>
-    </section>`;
+function check(animate = true) {
+  const text = $('text').value.trim();
+  if (!text) return;
+  state.original = { text, result: analyze(text, state.params) };
+  state.adapted = null;
+  setProgress('');
+  renderResult(animate);
+  if (animate) toResult();
+  askAdvice(text, state.original.result);
 }
 
-function download(name, text) {
-  const blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-// ---------- данные ----------
-function data() {
-  const t = T();
-  const msg = state.uploadMsg;
-  return `
-    ${header(t.dtTitle, t.dtLead)}
-    <section class="sheet">
-      <div class="actions">
-        <label class="btn primary"><input type="file" id="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>${esc(t.dtUpload)}</label>
-        <button class="btn" id="tpl" type="button">${esc(t.dtTemplate)}</button>
-        ${state.full.meta.demo ? '' : `<button class="btn" id="reset" type="button">${esc(t.dtReset)}</button>`}
-      </div>
-      ${msg ? `<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</div>` : ''}
-      <h2>${esc(t.dtCols)}</h2>
-      <dl class="cols">${t.dtColsList.map(([k, v]) => `<dt><code>${k}</code></dt><dd>${esc(v)}</dd>`).join('')}</dl>
-    </section>
-    <section class="sheet">
-      <h2>${esc(t.method)}</h2>
-      <ul class="method">${t.methodItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>
-    </section>`;
-}
-
-// ---------- заключение ----------
-function report() {
-  const t = T(), an = state.an;
-  const hard = hardTopics();
-  const b = an.books.length > 1 ? bookStory() : null;
-  const roots = [...new Set(hard.filter((h) => h.root).map((h) => `«${topicName(h.root.topic)}»`))];
-  const subject = state.lang === 'kz' ? state.ds.meta.subjectKz : state.ds.meta.subjectRu;
-  const date = new Date().toLocaleDateString(state.lang === 'kz' ? 'kk-KZ' : 'ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-  return `
-    <div class="report">
-      <div class="report-top"><p class="context">${esc(date)}</p><button class="btn" id="print" type="button">${esc(t.rpPrint)}</button></div>
-      <h1>${esc(t.rpTitle)}</h1>
-      <p>${esc(t.rpIntro(subject + (state.district !== 'all' ? `, ${state.district}` : ''), an.n))}</p>
-      <h2>${esc(t.rpHard)}</h2>
-      ${hard.length ? `<ul>${hard.map((h) => `<li>${esc(t.fHard(topicName(h.id), h.mean, h.fail))}${h.root ? ' ' + esc(t.fRoot(topicName(h.id), topicName(h.root.topic), h.root.rr)) : ''}</li>`).join('')}</ul>` : `<p>—</p>`}
-      ${hard.some((h) => an.mentors[h.id]) ? `<h2>${esc(t.mentorsTitle)}</h2><ul>${hard.filter((h) => an.mentors[h.id]).map((h) => `<li>${esc(topicName(h.id))}: ${esc(t.mentorText(an.mentors[h.id].school, an.mentors[h.id].va))}</li>`).join('')}</ul>` : ''}
-      ${b ? `<h2>${esc(t.rpBooks)}</h2>
-      <p>${esc(b.rawTop.id !== b.adjTop.id ? t.fBook(b.rawTop.id, b.adjTop.id) : t.fBookSame(b.adjTop.id))} ${esc(t.bkVerdict(b.adjTop.id, b.adjBottom.id, b.adjTop.adj - b.adjBottom.adj))}</p>
-      <table class="table"><thead><tr><th>${t.textbook}</th><th class="n">${t.bkRaw}</th><th class="n">${t.bkAdj}</th></tr></thead>
-      <tbody>${b.byAdj.map((x) => `<tr><td>${esc(x.id)}</td><td class="n">${x.raw.toFixed(1)}%</td><td class="n strong">${x.adj.toFixed(1)}%</td></tr>`).join('')}</tbody></table>` : ''}
-      <h2>${esc(t.rpNext)}</h2>
-      <ol>${t.rpNextItems(roots.join(', ')).map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
-      <p class="note">${esc(t.hrNote)}</p>
-    </div>`;
-}
-
-// ---------- обработчики ----------
-const bind = {
-  overview() {
-    document.querySelectorAll('[data-open]').forEach((a) => a.addEventListener('click', () => { state.openTopic = a.dataset.open; }));
-  },
-  topics() {
-    document.querySelectorAll('tr[data-topic]').forEach((tr) => {
-      const toggle = () => { state.openTopic = state.openTopic === tr.dataset.topic ? null : tr.dataset.topic; render(); $(`tr[data-topic="${tr.dataset.topic}"]`)?.focus(); };
-      tr.addEventListener('click', toggle);
-      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+// Советы ИИ по плану. В запрос уходит анкета целиком: имя ученика, заключение ПМПК,
+// тип трудностей и пределы. Для реальных детей нужно согласие родителей.
+async function askAdvice(text, result) {
+  const box = $('advice');
+  box.hidden = true;
+  if (!state.ai) return;
+  box.replaceChildren(el('h3', null, 'Советы ИИ'), el('p', null, 'ИИ читает план'));
+  box.hidden = false;
+  try {
+    const kind = PROFILES.find((x) => x.id === state.profileId).title;
+    const data = await post('/api/review', {
+      text, params: normalizeParams(state.params), kind,
+      name: $('student-name').value.trim(), note: $('student-note').value.trim(), issues: summarizeIssues(result),
     });
-  },
-  books() {
-    const go = () => { state.sim = { from: $('#simFrom').value, to: $('#simTo').value }; rerenderKeepFocus('#simFrom'); };
-    $('#simFrom')?.addEventListener('change', go);
-    $('#simTo')?.addEventListener('change', () => { state.sim = { from: $('#simFrom').value, to: $('#simTo').value }; rerenderKeepFocus('#simTo'); });
-  },
-  schools() {
-    document.querySelectorAll('tr[data-school]').forEach((tr) => {
-      const toggle = () => { state.openSchool = state.openSchool === tr.dataset.school ? null : tr.dataset.school; render(); document.querySelector(`tr[data-school="${CSS.escape(tr.dataset.school)}"]`)?.focus(); };
-      tr.addEventListener('click', toggle);
-      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
-    });
-  },
-  hours() {
-    const total = $('#total'), maxc = $('#maxc');
-    total.addEventListener('input', () => { state.hours.total = +total.value; rerenderKeepFocus('#total'); });
-    maxc.addEventListener('input', () => { state.hours.maxChange = +maxc.value / 100; rerenderKeepFocus('#maxc'); });
-    $('#hrExport').addEventListener('click', () => {
-      const t = T(), r = rec();
-      const head = [t.col.topic, t.hrNow, t.hrRec, state.lang === 'kz' ? 'Айырма' : 'Изменение', `${t.hrEffect}, ${t.points}`];
-      const lines = [head, ...r.rows.map((x) => [topicName(x.id), x.current, x.recommended, x.delta, x.effect.toFixed(1).replace('.', ',')])];
-      download('olshem-hours.csv', lines.map((l) => l.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n'));
-    });
-  },
-  data() {
-    $('#file').addEventListener('change', async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
-      const t = T();
-      let res;
-      try {
-        res = /\.xlsx$/i.test(f.name) ? parseTable(await readXlsx(await f.arrayBuffer())) : parseCSV(await f.text());
-      } catch {
-        res = { errors: [{ code: 'badFile' }] };
-      }
-      if (res.errors) {
-        state.uploadMsg = { ok: false, lines: res.errors.map((er) => (er.code === 'badFile' ? t.badFile : er.code === 'missingCol' ? t.err.missingCol(er.col) : typeof t.err[er.code] === 'function' ? t.err[er.code](er.line) : t.err[er.code])) };
-      } else {
-        load(res.dataset);
-        state.uploadMsg = { ok: true, lines: [t.dtLoaded(res.dataset.rows.length)] };
-      }
-      render();
-    });
-    $('#tpl').addEventListener('click', () => {
-      const blob = new Blob(['﻿' + toCSV(generateDemo())], { type: 'text/csv;charset=utf-8' });
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'olshem-demo.csv' });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    });
-    $('#reset')?.addEventListener('click', () => { load(generateDemo()); state.uploadMsg = null; render(); });
-  },
-  report() {
-    $('#print').addEventListener('click', () => window.print());
-  },
-};
-
-function rerenderKeepFocus(sel) {
-  render();
-  $(sel)?.focus();
+    box.replaceChildren(el('h3', null, 'Советы ИИ'));
+    for (const line of String(data.text).split(/\n+/)) if (line.trim()) box.append(el('p', null, line.trim()));
+  } catch (error) {
+    box.replaceChildren(el('h3', null, 'Советы ИИ'), el('p', null, error.message));
+  }
 }
 
-// ---------- подсказки ----------
-const tip = $('#tip');
-document.addEventListener('pointerover', (e) => {
-  const el = e.target.closest('[data-tip]');
-  if (!el) { tip.hidden = true; return; }
-  tip.textContent = el.dataset.tip;
-  tip.hidden = false;
+// Пределы изменились: пересчитываем то, что уже показано, без анимации.
+function recheck() {
+  if (!state.original) return;
+  state.original.result = analyze(state.original.text, state.params);
+  if (state.adapted) state.adapted.result = analyze(state.adapted.text, state.params);
+  renderResult(false);
+}
+
+function showExample(animate = true) {
+  const sample = currentSample();
+  if (!sample) return;
+  const profile = PROFILES.find((p) => p.id === sample.adaptedFor);
+  state.profileId = profile.id;
+  state.params = { ...profile.params };
+  renderProfiles();
+  renderDials();
+  state.original = { text: sample.text, result: analyze(sample.text, state.params) };
+  state.adapted = {
+    text: sample.adapted,
+    result: analyze(sample.adapted, state.params),
+    source: 'пример подготовлен заранее',
+  };
+  $('advice').hidden = true;
+  setProgress(`Показан пример для типа «${profile.title}». Он написан заранее, а не сгенерирован сейчас.`);
+  renderResult(animate);
+  if (animate) toResult();
+}
+
+// ---------- ИИ: пишет модель, проверяют правила ----------
+
+async function post(url, payload) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.message || 'Не удалось получить ответ ИИ.');
+  return data;
+}
+
+async function adaptWithAI() {
+  const text = $('text').value.trim();
+  if (!text || state.busy) return;
+  const params = normalizeParams(state.params);
+  state.busy = true;
+  syncButtons();
+  state.original = { text, result: analyze(text, params) };
+  state.adapted = null;
+  $('advice').hidden = true;
+  renderResult(true);
+  toResult();
+
+  let best = null;
+  let previous = '';
+  let issues = [];
+  try {
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
+      setProgress(round === 1
+        ? 'ИИ переписывает план'
+        : `Попытка ${round}: правила нашли нарушения, ИИ исправляет`);
+      const data = await post('/api/adapt', { text, params, previous, issues });
+      const result = analyze(data.text, params);
+      if (!best || result.score > best.result.score) best = { text: data.text, result, round };
+      if (result.score === 100) break;
+      previous = data.text;
+      issues = summarizeIssues(result);
+    }
+    state.adapted = { text: best.text, result: best.result, source: `ИИ + правила, попыток: ${best.round}` };
+    setProgress(best.result.score === 100
+      ? 'Готово: по шести правилам замечаний нет. Смысл проверьте сами.'
+      : 'ИИ не уложился во все пределы. Остаток замечаний поправьте вручную.');
+  } catch (error) {
+    if (best) state.adapted = { text: best.text, result: best.result, source: 'ИИ + правила' };
+    setProgress(error.message, true);
+  } finally {
+    state.busy = false;
+    syncButtons();
+    renderResult(true);
+  }
+}
+
+// ---------- печать ----------
+
+function printSheet() {
+  const source = state.adapted || state.original;
+  if (!source) return;
+  const name = $('student-name').value.trim();
+  $('print-sheet').textContent = (name ? `${name}\n\n` : '') + source.text;
+  window.print();
+}
+
+// ---------- запуск ----------
+
+async function loadStatus() {
+  try {
+    const data = await (await fetch('/api/status')).json();
+    state.ai = Boolean(data.ai);
+  } catch {
+    state.ai = false;
+  }
+  syncButtons();
+}
+
+// Лист в первом экране: настоящий проход правил по короткому отрывку.
+function renderHero() {
+  const text = [
+    'Задача про книги',
+    'На трёх полках стоят книги.',
+    'В школьной библиотеке всего 123 книги.',
+    'Прочитайте условие, запишите краткую запись и решите задачу.',
+  ].join('\n');
+  const result = analyze(text, PROFILES[0].params);
+  $('hero-sheet').replaceChildren(renderSheet(result, false, true));
+}
+
+$('text').value = SAMPLES[0].text;
+loadStudent();
+$('student-name').addEventListener('input', saveStudent);
+$('student-note').addEventListener('input', saveStudent);
+renderProfiles();
+renderDials();
+renderSamples();
+$('text').addEventListener('input', () => {
+  renderSamples();
+  syncButtons();
 });
-document.addEventListener('pointermove', (e) => {
-  if (tip.hidden) return;
-  const w = tip.offsetWidth, h = tip.offsetHeight;
-  let x = e.clientX + 14, y = e.clientY - h - 10;
-  if (x + w > innerWidth - 8) x = e.clientX - w - 14;
-  if (y < 8) y = e.clientY + 18;
-  tip.style.transform = `translate(${x}px, ${y}px)`;
-});
-document.addEventListener('pointerout', (e) => { if (!e.relatedTarget?.closest?.('[data-tip]')) tip.hidden = true; });
+$('check').addEventListener('click', () => check());
+$('adapt').addEventListener('click', adaptWithAI);
+$('example').addEventListener('click', () => showExample());
+$('print').addEventListener('click', printSheet);
+renderHero();
+syncButtons();
+loadStatus();
 
-// ---------- старт ----------
-$('#lang').addEventListener('click', () => {
-  state.lang = state.lang === 'ru' ? 'kz' : 'ru';
-  store.set('olshem.lang', state.lang);
-  render();
-});
-addEventListener('hashchange', () => { render(); $('#main').focus({ preventScroll: true }); scrollTo(0, 0); });
-load(generateDemo());
-render();
+// ?demo=water открывает пример, &still=1 показывает его сразу, без анимации
+const query = new URLSearchParams(location.search);
+const demo = SAMPLES.find((x) => x.id === query.get('demo'));
+if (demo) {
+  $('text').value = demo.text;
+  renderSamples();
+  syncButtons();
+  if (demo.adapted) {
+    showExample(!query.has('still'));
+  } else {
+    if (demo.profile) selectProfile(demo.profile);
+    check(!query.has('still'));
+  }
+}

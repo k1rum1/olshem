@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Olshem Early Warning: тесты движка</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;margin:24px;max-width:900px}.ok{color:#17703a}.bad{color:#b3261e;font-weight:600}pre{white-space:pre-wrap}</style>
+</head>
+<body>
+<h1>Тесты движка</h1>
+<pre id="out">Запуск…</pre>
+<script type="module">
+import { syllables, countActions, splitMaterial, checkSentence, analyze, normalizeParams } from './engine.js';
+import { PROFILES } from './profiles.js';
+import { SAMPLES } from './samples.js';
+
+const lines = [];
+let failed = 0;
+function eq(name, got, want) {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) failed++;
+  lines.push(`${ok ? 'OK ' : 'FAIL'} ${name}${ok ? '' : ` — получено ${JSON.stringify(got)}, ждали ${JSON.stringify(want)}`}`);
+}
+function truthy(name, cond, info) {
+  if (!cond) failed++;
+  lines.push(`${cond ? 'OK ' : 'FAIL'} ${name}${cond ? '' : ` — ${info || ''}`}`);
+}
+const P = Object.fromEntries(PROFILES.map((p) => [p.id, p.params]));
+const types = (list) => list.map((i) => i.type).sort();
+
+eq('слоги: библиотека', syllables('библиотека'), 5);
+eq('слоги: дом', syllables('дом'), 1);
+eq('слоги: казахское «мұғалім»', syllables('мұғалім'), 3);
+eq('действия: три повелительных', countActions('Прочитайте условие, запишите ответ и проверьте его.'), 3);
+eq('действия: существительное «решение» не глагол', countActions('Решение задачи записано ниже.'), 0);
+eq('действия: единственное число', countActions('Возьми стакан и налей воды.'), 2);
+eq('действия: «нужно» + инфинитивы', countActions('Нужно прочитать текст и ответить на вопрос.'), 2);
+eq('действия: казахская вежливая форма', countActions('Мәтінді оқыңыз және жауабын жазыңыз.'), 2);
+
+const blocks = splitMaterial('Заголовок\n1. Первый шаг.\n2. Второй шаг.\n\nОдин. Два. Три.');
+eq('разбор: виды блоков', blocks.map((b) => b.kind), ['heading', 'step', 'step', 'para']);
+eq('разбор: фразы абзаца', blocks[3].sentences, ['Один.', 'Два.', 'Три.']);
+eq('разбор: «200 мл» не рвёт фразу', splitMaterial('Налейте 200 мл воды. Ждите.')[0].sentences.length, 2);
+
+eq('фраза без проблем', checkSentence('Возьми стакан.', P.reading), []);
+eq('длинное слово', types(checkSentence('Это библиотека.', P.reading)), ['word']);
+eq('длинная фраза', types(checkSentence('Мы шли по дороге в школу и видели много птиц.', { ...P.reading, maxWords: 8 })), ['sentence']);
+eq('фраза в 15 слов укладывается в стандарт Easy Read', checkSentence('Мы шли по дороге в школу и видели много птиц, а потом пошли на урок.', P.reading), []);
+eq('много действий', types(checkSentence('Прочитай, запиши и реши.', P.memory)), ['steps']);
+eq('много чисел', types(checkSentence('Сложи 2, 5 и 7.', P.memory)), ['numbers']);
+eq('номер шага не считается числом', checkSentence('3. Налей 200 мл воды.'.replace(/^3\. /, ''), P.memory), []);
+eq('отсылка назад', types(checkSentence('Смотри выше.', P.reading)), ['backref']);
+
+const run = analyze('Раз. Два. Три. Четыре.', { ...P.reading, span: 2, volume: 30 });
+eq('внимание: третья фраза подряд', run.sentences.map((s) => s.status), ['ok', 'ok', 'lost', 'ok']);
+const vol = analyze('Раз.\nДва.\nТри.\nЧетыре.\nПять.', { ...P.reading, volume: 4 });
+eq('объём: пятая фраза и дальше', vol.sentences.map((s) => s.status), ['ok', 'ok', 'ok', 'ok', 'lost']);
+const vol2 = analyze('Раз.\nДва.\nТри.', { ...P.reading, volume: 4 });
+eq('объём: в пределе', vol2.count.lost, 0);
+eq('пустой текст', analyze('', P.reading).total, 0);
+eq('заголовок не идёт в счёт', analyze('Заголовок\nРаз.', P.reading).total, 1);
+eq('перечень коротких пунктов — не сложная фраза', checkSentence('Что нужно: стакан, тёплая вода, соль, нитка.', P.memory), []);
+eq('три запятых в обычной фразе — сложная', types(checkSentence('Вода, которая греется, идёт вверх, где она стынет, и падает.', { ...P.attention, maxWords: 20 })), ['complex']);
+eq('параметры: мусор заменяется значением по умолчанию', normalizeParams({ maxWords: 'x', span: 99 }).span, 8);
+
+eq('заголовок плана не проверяется как текст', analyze('План урока. Естествознание, 5 класс\nРаз.', P.reading).count.ok, 1);
+const plan = analyze(SAMPLES.find((s) => s.id === 'plan').text, P.attention);
+eq('план учителя: трудных фраз 3 из 9', [plan.count.lost + plan.count.stumble, plan.total], [3, 9]);
+
+for (const sample of SAMPLES.filter((s) => s.adapted)) {
+  const profile = P[sample.adaptedFor];
+  const before = analyze(sample.text, profile);
+  const after = analyze(sample.adapted, profile);
+  truthy(`пример «${sample.id}»: исходник проблемный (${before.score}%)`, before.score < 50, `балл ${before.score}`);
+  truthy(`пример «${sample.id}»: адаптация проходит (${after.score}%)`, after.score === 100,
+    after.sentences.filter((s) => s.issues.length).map((s) => `${s.text} → ${s.issues.map((i) => i.message).join('; ')}`).join(' | '));
+}
+
+lines.push('');
+lines.push(failed ? `ПРОВАЛЕНО: ${failed}` : 'ВСЕ ТЕСТЫ ПРОШЛИ');
+const out = document.getElementById('out');
+out.textContent = lines.join('\n');
+out.className = failed ? 'bad' : 'ok';
+window.__failed = failed;
+</script>
+</body>
+</html>
