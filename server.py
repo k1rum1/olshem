@@ -5,13 +5,23 @@
 Проверка по правилам профиля идёт в браузере (public/engine.js) и работает без ИИ.
 
 Запуск:  python server.py
-Ключ:    переменная окружения ANTHROPIC_API_KEY (в код и в репозиторий не кладётся).
+
+Модель задаётся переменными окружения, ключи в код и в репозиторий не кладутся.
+Вариант 1, GPT-OSS 120B или любая модель с OpenAI-совместимым API:
+    LLM_BASE_URL  адрес API провайдера, например https://api.groq.com/openai/v1
+    LLM_API_KEY   ключ этого провайдера
+    LLM_MODEL     имя модели у провайдера, по умолчанию openai/gpt-oss-120b
+Вариант 2, Claude:
+    ANTHROPIC_API_KEY
+Если заданы оба, работает вариант 1.
 """
 
 import json
 import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +29,11 @@ from pathlib import Path
 PUBLIC = (Path(__file__).parent / "public").resolve()
 PORT = int(os.environ.get("PORT", "8080"))
 MODEL = os.environ.get("OLSHEM_MODEL", "claude-opus-5-5")
+
+# OpenAI-совместимый провайдер: так подключается GPT-OSS 120B.
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
+LLM_MODEL = os.environ.get("LLM_MODEL", "openai/gpt-oss-120b").strip()
+LLM_TIMEOUT = 120  # секунд на один ответ модели
 
 MAX_BODY = 40_000  # байт
 MAX_TEXT = 6_000  # символов материала
@@ -92,8 +107,20 @@ _hits = defaultdict(deque)
 _hits_lock = threading.Lock()
 
 
+def llm_enabled():
+    """Задан ли OpenAI-совместимый провайдер (GPT-OSS и подобные)."""
+    return bool(LLM_BASE_URL.startswith(("https://", "http://")) and os.environ.get("LLM_API_KEY"))
+
+
 def ai_enabled():
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    return llm_enabled() or bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+
+
+def ai_model():
+    """Имя модели, которая будет отвечать, или None, если ИИ не подключён."""
+    if llm_enabled():
+        return LLM_MODEL
+    return MODEL if ai_enabled() else None
 
 
 def allowed(ip):
@@ -165,8 +192,56 @@ def review(text, params, kind, issues, note="", name=""):
     return call_model(REVIEW_SYSTEM, user)
 
 
+def call_openai_compatible(system, user):
+    """Один вызов модели через OpenAI-совместимый API (GPT-OSS 120B и подобные).
+
+    Обычный HTTP-запрос к {LLM_BASE_URL}/chat/completions, без сторонних библиотек.
+    """
+    body = json.dumps({
+        "model": LLM_MODEL,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "max_tokens": 4000,
+        "temperature": 0.3,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        LLM_BASE_URL + "/chat/completions",
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LLM_API_KEY"]},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=LLM_TIMEOUT) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ApiProblem(502, "bad_key", "Ключ ИИ не принят. Проверьте LLM_API_KEY на сервере.")
+        if e.code == 404:
+            raise ApiProblem(502, "no_model", f"Модель {LLM_MODEL} не найдена. Проверьте LLM_MODEL и LLM_BASE_URL.")
+        if e.code == 429:
+            raise ApiProblem(429, "ai_busy", "ИИ-сервис перегружен. Повторите через минуту.")
+        raise ApiProblem(502, "ai_error", f"Ошибка ИИ-сервиса ({e.code}). Повторите позже.")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ApiProblem(502, "ai_offline", "Нет связи с ИИ-сервисом.")
+    except ValueError:
+        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ.")
+
+    try:
+        choice = data["choices"][0]
+        result = (choice["message"].get("content") or "").strip()
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ.")
+    if not result:
+        raise ApiProblem(502, "empty", "ИИ вернул пустой ответ. Повторите.")
+    if choice.get("finish_reason") == "length":
+        raise ApiProblem(502, "too_long", "Ответ ИИ оборвался. Сократите материал.")
+    return result, str(data.get("model") or LLM_MODEL)
+
+
 def call_model(system, user):
     """Один вызов модели. Возвращает (текст, модель, которая ответила)."""
+    if llm_enabled():
+        return call_openai_compatible(system, user)
+
     import anthropic
 
     client = anthropic.Anthropic()
@@ -236,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
-            return self.send_json(200, {"ai": ai_enabled()})
+            return self.send_json(200, {"ai": ai_enabled(), "model": ai_model()})
         if path.startswith("/api/"):
             return self.send_json(404, {"error": "not_found", "message": "Нет такого адреса."})
         self.send_static(path)
@@ -311,5 +386,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"Olshem Early Warning: http://localhost:{PORT}  (ИИ: {'подключён' if ai_enabled() else 'нет ключа'})", flush=True)
+    print(f"Olshem Early Warning: http://localhost:{PORT}  (ИИ: {ai_model() or 'нет ключа'})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
