@@ -95,7 +95,8 @@ REVIEW_SYSTEM = """Ты методист по инклюзивному обра�
 У тебя есть заключение ПМПК, пределы из анкеты ученика и замечания автоматической программы, которая считает \
 длину слов и фраз, число действий, чисел и пауз. Программа видит не всё: она не понимает смысл.
 
-Дай учителю три-пять коротких советов. Каждый совет — отдельной строкой, одна-две фразы. \
+Дай учителю три-пять коротких советов. Каждый совет — отдельной строкой, одна-две фразы, \
+не длиннее тридцати слов: учитель читает их за минуту до урока. Обращайся к учителю на «вы». \
 Начинай с того, что сильнее всего помешает ученику. Называй конкретное место плана и говори, \
 как его исправить. Не повторяй замечания программы дословно: добавь то, чего она не видит \
 (порядок заданий, опоры, наглядность, проверку понимания). Если план хороший, скажи это прямо.
@@ -206,15 +207,23 @@ def call_openai_compatible(system, user):
     request = urllib.request.Request(
         LLM_BASE_URL + "/chat/completions",
         data=body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LLM_API_KEY"]},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + os.environ["LLM_API_KEY"],
+            # Без своей подписи часть провайдеров (Groq за Cloudflare) отвечает 403
+            # на стандартную подпись Python, даже если ключ верный.
+            "User-Agent": "olshem-early-warning/0.1",
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=LLM_TIMEOUT) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
+        if e.code == 401:
             raise ApiProblem(502, "bad_key", "Ключ ИИ не принят. Проверьте LLM_API_KEY на сервере.")
+        if e.code == 403:
+            raise ApiProblem(502, "no_access", "ИИ-сервис отказал в доступе. Проверьте ключ и доступ к модели.")
         if e.code == 404:
             raise ApiProblem(502, "no_model", f"Модель {LLM_MODEL} не найдена. Проверьте LLM_MODEL и LLM_BASE_URL.")
         if e.code == 429:

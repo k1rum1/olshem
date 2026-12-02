@@ -446,6 +446,10 @@ async function loadStatus() {
     state.ai = false;
   }
   syncButtons();
+  // План могли проверить раньше, чем пришёл ответ о подключении ИИ (пример по ссылке).
+  if (state.ai && state.original && !state.adapted && $('advice').hidden) {
+    askAdvice(state.original.text, state.original.result);
+  }
 }
 
 // Лист в первом экране: настоящий проход правил по короткому отрывку.
