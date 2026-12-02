@@ -170,9 +170,18 @@ function hardCount(result) {
   return c.stumble + c.lost + c.faded;
 }
 
+// «1 фраза», «3 фразы», «13 фраз»
+function phraseWord(n) {
+  const d = n % 10;
+  const t = n % 100;
+  if (d === 1 && t !== 11) return 'фраза';
+  if (d >= 2 && d <= 4 && (t < 12 || t > 14)) return 'фразы';
+  return 'фраз';
+}
+
 function verdict(result) {
   if (!result.total) return 'В материале нет фраз';
-  if (!hardCount(result)) return 'По шести правилам замечаний нет';
+  if (!hardCount(result)) return 'Правила замечаний не нашли';
   const first = result.sentences.filter((s) => s.kind !== 'heading').findIndex((s) => s.status !== 'ok');
   return `Первая трудная фраза — ${first + 1}-я`;
 }
@@ -185,15 +194,21 @@ function renderFigure(caption, source, result, animate) {
   const cap = el('div', 'cap');
   cap.append(el('span', null, caption));
   if (source) cap.append(el('span', null, source));
-  const number = el('div', 'num', `${hard} из ${result.total}`);
+  // Ноль и полную полоску не показываем: «замечаний нет» не значит «ошибок нет».
+  const clean = hard === 0 && result.total > 0;
+  const number = el('div', 'num', clean ? `${result.total} ${phraseWord(result.total)}` : `${hard} из ${result.total}`);
+  const unit = clean ? 'проверено по шести правилам' : 'фраз выходят за пределы анкеты';
+  const limit = clean
+    ? 'Это не значит, что ошибок нет. Смысл и темп оценивает педагог'
+    : 'Правила видят не всё. Смысл и темп оценивает педагог';
   const bar = el('div', 'bar');
   const fill = el('i');
   bar.append(fill);
   bar.setAttribute('aria-hidden', 'true');
-  figure.append(cap, number, el('div', 'unit', 'фраз выходят за пределы анкеты'), bar, el('div', 'verdict', verdict(result)),
-    el('div', 'limit', 'Правила видят не всё. Смысл и темп оценивает педагог'));
+  bar.hidden = clean;
+  figure.append(cap, number, el('div', 'unit', unit), bar, el('div', 'verdict', verdict(result)), el('div', 'limit', limit));
   figure.setAttribute('role', 'group');
-  figure.setAttribute('aria-label', `${caption}: ${hard} из ${result.total} фраз выходят за пределы анкеты. ${verdict(result)}`);
+  figure.setAttribute('aria-label', `${caption}: ${number.textContent} ${unit}. ${verdict(result)}`);
 
   // полоска показывает долю фраз, которые укладываются в пределы
   const value = String(1 - share);
