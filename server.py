@@ -1,4 +1,4 @@
-"""Olshem Early Warning: сервер.
+"""Olshem: сервер.
 
 Отдаёт страницу и проксирует два запроса к ИИ: советы по плану урока (/api/review)
 и переписывание материала под пределы анкеты (/api/adapt).
@@ -305,7 +305,7 @@ class ApiProblem(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "OlshemEarlyWarning/0.1"
+    server_version = "Olshem/0.1"
 
     def log_message(self, fmt, *args):  # в лог идёт только строка запроса, без тел
         print(f"{self.client_ip()} {fmt % args}", flush=True)
@@ -402,5 +402,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"Olshem Early Warning: http://localhost:{PORT}  (ИИ: {ai_model() or 'нет ключа'})", flush=True)
+    print(f"Olshem: http://localhost:{PORT}  (ИИ: {ai_model() or 'нет ключа'})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
