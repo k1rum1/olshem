@@ -23,29 +23,151 @@ const state = {
 };
 let timers = [];
 
-// ---------- ученик ----------
-// Имя и заключение ПМПК хранятся в localStorage этого браузера.
-// В ИИ они уходят только с запросом советов (/api/review). В запросе /api/adapt их нет.
+// ---------- ученики ----------
+// Анкеты и история проверок хранятся в localStorage этого браузера.
+// В ИИ анкета уходит с запросом советов (/api/review) и подбора пределов (/api/profile).
 
-const STUDENT_KEY = 'olshem.student';
+const STORE_KEY = 'olshem.students';
+const OLD_KEY = 'olshem.student'; // прежний формат: одна анкета
+const HISTORY_MAX = 20;
+let students = [];
+let current = null;
 
-function loadStudent() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STUDENT_KEY) || '{}');
-    $('student-name').value = typeof saved.name === 'string' ? saved.name : '';
-    $('student-note').value = typeof saved.note === 'string' ? saved.note : '';
-    $('student-comments').value = typeof saved.comments === 'string' ? saved.comments : '';
-  } catch {
-    // хранилище недоступно: поля просто остаются пустыми
-  }
+function blankStudent(extra) {
+  const profile = PROFILES.find((x) => x.id === 'attention');
+  return Object.assign({
+    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
+    name: '', note: '', comments: '', profileId: profile.id, params: { ...profile.params }, history: [],
+  }, extra || {});
 }
 
-function saveStudent() {
+function persist() {
   try {
-    localStorage.setItem(STUDENT_KEY, JSON.stringify({ name: $('student-name').value, note: $('student-note').value, comments: $('student-comments').value }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ current: current.id, students }));
   } catch {
     // без хранилища данные живут до закрытия вкладки
   }
+}
+
+function loadStudents() {
+  const text = (v) => (typeof v === 'string' ? v : '');
+  let wanted = '';
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (saved && Array.isArray(saved.students)) {
+      wanted = saved.current;
+      students = saved.students.filter((s) => s && typeof s.id === 'string').map((s) => ({
+        id: s.id, name: text(s.name), note: text(s.note), comments: text(s.comments),
+        profileId: PROFILES.some((p) => p.id === s.profileId) ? s.profileId : 'attention',
+        params: normalizeParams(s.params),
+        history: (Array.isArray(s.history) ? s.history : []).filter((h) => h && typeof h.text === 'string').slice(0, HISTORY_MAX),
+      }));
+    }
+    if (!students.length) {
+      const old = JSON.parse(localStorage.getItem(OLD_KEY) || '{}');
+      students = [blankStudent({ name: text(old.name), note: text(old.note), comments: text(old.comments) })];
+    }
+  } catch {
+    students = [];
+  }
+  if (!students.length) students = [blankStudent()];
+  openStudent(students.find((s) => s.id === wanted) || students[0], true);
+}
+
+function renderRoster() {
+  const box = $('roster');
+  box.replaceChildren();
+  for (const s of students) {
+    const btn = el('button', 'pupil');
+    btn.type = 'button';
+    if (s === current) btn.setAttribute('aria-current', 'true');
+    const kind = PROFILES.find((p) => p.id === s.profileId).title;
+    btn.append(el('b', null, s.name.trim() || 'Без имени'), el('small', null, kind));
+    btn.addEventListener('click', () => {
+      if (s !== current && !state.busy) openStudent(s);
+    });
+    box.append(btn);
+  }
+}
+
+function openStudent(student, first) {
+  current = student;
+  $('student-name').value = student.name;
+  $('student-note').value = student.note;
+  $('student-comments').value = student.comments;
+  state.preview = false;
+  state.profileId = student.profileId;
+  state.params = { ...student.params };
+  renderProfiles();
+  renderDials();
+  hideSuggestion();
+  if (!first) clearResult();
+  renderRoster();
+  renderHistory();
+  persist();
+}
+
+function saveStudent() {
+  if (!current) return;
+  current.name = $('student-name').value;
+  current.note = $('student-note').value;
+  current.comments = $('student-comments').value;
+  // Пока показан готовый пример, на экране его тип и пределы: в анкету ученика они не пишутся.
+  if (!state.preview) {
+    current.profileId = state.profileId;
+    current.params = { ...state.params };
+  }
+  persist();
+  renderRoster();
+}
+
+function addStudent() {
+  if (state.busy) return;
+  const student = blankStudent();
+  students.push(student);
+  openStudent(student);
+  $('student-name').focus();
+}
+
+function deleteStudent() {
+  if (state.busy) return;
+  const name = current.name.trim() || 'Без имени';
+  if (!window.confirm(`Удалить анкету «${name}» и её прошлые проверки?`)) return;
+  students = students.filter((s) => s !== current);
+  if (!students.length) students = [blankStudent()];
+  openStudent(students[0]);
+}
+
+function renderHistory() {
+  const list = $('history-list');
+  list.replaceChildren();
+  $('history').hidden = !current.history.length;
+  for (const h of current.history) {
+    const btn = el('button', 'past');
+    btn.type = 'button';
+    const title = (h.text.split('\n').find((line) => line.trim()) || '').trim().slice(0, 60);
+    const when = new Date(h.at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const mark = h.hard ? `трудных фраз ${h.hard} из ${h.total}` : `${h.total} ${phraseWord(h.total)}, замечаний нет`;
+    btn.append(el('span', 'past-title', title), el('span', 'past-meta', `${when} · ${mark}`));
+    btn.addEventListener('click', () => {
+      if (state.busy) return;
+      $('text').value = h.text;
+      clearResult();
+      renderSamples();
+      syncButtons();
+      $('text').focus();
+    });
+    list.append(btn);
+  }
+}
+
+// Запоминаем проверенный план у текущего ученика. Готовые примеры в историю не идут.
+function remember(text, result) {
+  if (!current || !result.total || currentSample()) return;
+  const entry = { at: Date.now(), text, hard: hardCount(result), total: result.total };
+  current.history = [entry, ...current.history.filter((h) => h.text !== text)].slice(0, HISTORY_MAX);
+  persist();
+  renderHistory();
 }
 
 // ---------- профиль ----------
@@ -89,6 +211,8 @@ function renderDials() {
     const bump = (delta) => {
       state.params[key] = Math.min(max, Math.max(min, state.params[key] + delta));
       sync();
+      state.preview = false;
+      saveStudent();
       recheck();
     };
     minus.addEventListener('click', () => bump(-1));
@@ -107,6 +231,8 @@ function selectProfile(id) {
   renderProfiles();
   renderDials();
   hideSuggestion();
+  state.preview = false;
+  saveStudent();
   recheck();
 }
 
@@ -164,6 +290,8 @@ async function suggestLimits() {
       };
       apply.addEventListener('click', () => {
         state.params = { ...after };
+        state.preview = false;
+        saveStudent();
         renderDials();
         recheck();
         done('Пределы изменены. Их можно поправить вручную.');
@@ -416,6 +544,7 @@ function check(animate = true) {
   setProgress('');
   renderResult(animate);
   if (animate) toResult();
+  remember(text, state.original.result);
   askAdvice(text, state.original.result);
 }
 
@@ -472,6 +601,7 @@ function showExample(animate = true) {
   const sample = currentSample();
   if (!sample) return;
   const profile = PROFILES.find((p) => p.id === sample.adaptedFor);
+  state.preview = true;
   state.profileId = profile.id;
   state.params = { ...profile.params };
   renderProfiles();
@@ -542,6 +672,7 @@ async function adaptWithAI() {
   state.busy = true;
   syncButtons();
   state.original = { text, result: analyze(text, params) };
+  remember(text, state.original.result);
   state.adapted = null;
   adviceRun++;
   $('advice').hidden = true;
@@ -616,20 +747,12 @@ async function loadStatus() {
   }
 }
 
-// Лист в первом экране: настоящий проход правил по короткому отрывку.
-function renderHero() {
-  const text = [
-    'Задача про книги',
-    'На трёх полках стоят книги.',
-    'В школьной библиотеке всего 123 книги.',
-    'Прочитайте условие, запишите краткую запись и решите задачу.',
-  ].join('\n');
-  const result = analyze(text, PROFILES[0].params);
-  $('hero-sheet').replaceChildren(renderSheet(result, false, true));
-}
-
-$('text').value = SAMPLES[0].text;
-loadStudent();
+loadStudents();
+// Пока проверок нет, в поле лежит пример плана: видно, что вставлять.
+if (!students.some((x) => x.history.length)) $('text').value = SAMPLES[0].text;
+renderHistory();
+$('student-add').addEventListener('click', addStudent);
+$('student-delete').addEventListener('click', deleteStudent);
 $('student-name').addEventListener('input', saveStudent);
 $('student-note').addEventListener('input', saveStudent);
 $('student-comments').addEventListener('input', saveStudent);
@@ -645,7 +768,6 @@ $('check').addEventListener('click', () => check());
 $('adapt').addEventListener('click', adaptWithAI);
 $('example').addEventListener('click', () => showExample());
 $('print').addEventListener('click', printSheet);
-renderHero();
 syncButtons();
 loadStatus();
 

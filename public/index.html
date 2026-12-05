@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Olshem</title>
-<meta name="description" content="Проверяет план урока для ребёнка с особыми образовательными потребностями и подсказывает учителю, что исправить. До урока, а не после.">
+<meta name="description" content="Проверяет план урока для детей с особыми образовательными потребностями и подсказывает учителю, что исправить. До урока, а не после.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Olshem">
-<meta property="og:description" content="Проверяет план урока для ребёнка с особыми образовательными потребностями и подсказывает учителю, что исправить. До урока, а не после.">
+<meta property="og:description" content="Проверяет план урока для детей с особыми образовательными потребностями и подсказывает учителю, что исправить. До урока, а не после.">
 <meta property="og:image" content="https://olshem-production.up.railway.app/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -23,83 +23,85 @@
 <header class="top">
   <div class="wrap top-row">
     <div class="brand">Olshem</div>
+    <div class="top-note">Проверка плана до урока</div>
   </div>
 </header>
 
-<main>
-  <section class="hero wrap enter">
-    <div class="hero-text">
-      <h1>Проверьте план <mark>до урока</mark>, а не после</h1>
-      <p>Заполните анкету ученика, вставьте свой план урока и увидите, что в нём исправить</p>
+<main class="app wrap">
+  <aside class="roster" aria-labelledby="h-roster">
+    <div class="roster-head">
+      <h2 id="h-roster">Ученики</h2>
+      <button class="btn small" id="student-add" type="button">Добавить</button>
     </div>
-    <div class="hero-sheet" id="hero-sheet" aria-hidden="true"></div>
-  </section>
+    <div class="roster-list" id="roster"></div>
+    <p class="fine">Анкеты и история хранятся в этом браузере.</p>
+  </aside>
 
-  <section class="desk wrap enter" aria-label="Рабочий стол">
-    <div class="panel">
-      <h2 id="h-profile">Анкета ученика</h2>
-      <div class="student">
-        <label for="student-name">Ученик</label>
-        <input id="student-name" type="text" autocomplete="off" placeholder="Имя ученика">
-        <label for="student-note">Заключение ПМПК</label>
-        <textarea id="student-note" rows="2" placeholder="Заключение и рекомендации ПМПК"></textarea>
-        <label for="student-comments">Наблюдения учителя</label>
-        <textarea id="student-comments" rows="2" placeholder="Например: плохо переносит шум, устаёт к четвёртому уроку"></textarea>
-      </div>
-      <h3 class="sub-h" id="h-kind">Что ему трудно</h3>
-      <div class="profiles" id="profiles" role="radiogroup" aria-labelledby="h-kind"></div>
-      <div class="dials" id="dials" aria-label="Пределы профиля"></div>
-      <div class="suggest" id="suggest" hidden>
-        <button class="btn small" id="suggest-run" type="button">Подобрать пределы с ИИ</button>
-        <div class="suggest-out" id="suggest-out" role="status" hidden></div>
-      </div>
-      <p class="fine">Анкету педагог заполняет вместе с учеником при поступлении. ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы стартовые: их задаёт педагог, а ИИ может предложить их по заключению и наблюдениям.</p>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h2 id="h-material">План урока</h2>
-        <div class="chips" id="samples" role="group" aria-label="Примеры материалов"></div>
-      </div>
-      <div class="sheet edit">
-        <label class="sr" for="text">Текст материала</label>
-        <textarea id="text" rows="9" spellcheck="false" placeholder="Вставьте план урока или задание"></textarea>
-      </div>
-      <div class="actions">
-        <button class="btn primary" id="check" type="button">Проверить план</button>
-        <button class="btn" id="adapt" type="button" disabled>Адаптировать с ИИ</button>
+  <div class="work">
+    <section class="desk" aria-label="Рабочий стол">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 id="h-profile">Анкета ученика</h2>
+          <button class="link fine" id="student-delete" type="button">Удалить</button>
         </div>
-      <p class="fine hint"><span id="adapt-hint"></span> <button class="link" id="example" type="button" hidden>Показать пример адаптации</button></p>
-    </div>
-  </section>
+        <div class="student">
+          <label for="student-name">Ученик</label>
+          <input id="student-name" type="text" autocomplete="off" placeholder="Имя ученика">
+          <label for="student-note">Заключение ПМПК</label>
+          <textarea id="student-note" rows="2" placeholder="Заключение и рекомендации ПМПК"></textarea>
+          <label for="student-comments">Наблюдения учителя</label>
+          <textarea id="student-comments" rows="2" placeholder="Например: плохо переносит шум, устаёт к четвёртому уроку"></textarea>
+        </div>
+        <h3 class="sub-h" id="h-kind">Что ему трудно</h3>
+        <div class="profiles" id="profiles" role="radiogroup" aria-labelledby="h-kind"></div>
+        <div class="dials" id="dials" aria-label="Пределы профиля"></div>
+        <div class="suggest" id="suggest" hidden>
+          <button class="btn small" id="suggest-run" type="button">Подобрать пределы с ИИ</button>
+          <div class="suggest-out" id="suggest-out" role="status" hidden></div>
+        </div>
+        <p class="fine">ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы стартовые: их задаёт педагог.</p>
+      </div>
 
-  <section class="result wrap" id="result-card" aria-labelledby="h-result" hidden>
-    <div class="result-head">
-      <h2 id="h-result">Разбор плана</h2>
-      <button class="btn ghost small" id="print" type="button">Печать листа</button>
-    </div>
-    <p class="status-line" id="progress" role="status" hidden></p>
-    <section class="advice" id="advice" aria-label="Советы ИИ" hidden></section>
-    <div class="sheets" id="compare"></div>
-    <div class="legend" aria-label="Обозначения">
-      <span class="tag ok">пройдёт сам</span>
-      <span class="tag stumble">споткнётся</span>
-      <span class="tag lost">потеряет нить</span>
-      <span class="tag faded">не дочитает</span>
-    </div>
-  </section>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 id="h-material">План урока</h2>
+          <div class="chips" id="samples" role="group" aria-label="Примеры материалов"></div>
+        </div>
+        <div class="sheet edit">
+          <label class="sr" for="text">Текст материала</label>
+          <textarea id="text" rows="9" spellcheck="false" placeholder="Вставьте план урока или задание"></textarea>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="check" type="button">Проверить план</button>
+          <button class="btn" id="adapt" type="button" disabled>Адаптировать с ИИ</button>
+        </div>
+        <p class="fine hint"><span id="adapt-hint"></span> <button class="link" id="example" type="button" hidden>Показать пример адаптации</button></p>
+        <div class="history" id="history" hidden>
+          <h3 class="sub-h">Прошлые проверки</h3>
+          <div class="history-list" id="history-list"></div>
+        </div>
+      </div>
+    </section>
 
-  <section class="how wrap">
-    <h2>Кто за что отвечает</h2>
-    <ol class="chain">
-      <li><b>ИИ советует</b><span>Читает план и анкету ученика целиком. Говорит, что исправить, и может переписать задание.</span></li>
-      <li><b>Правила проверяют</b><span>Шесть открытых правил считают слоги, слова, действия, числа, паузы и объём. Они видят не всё: погрешность есть всегда.</span></li>
-      <li><b>Педагог решает</b><span>Сервис даёт замечания и советы. Принимать их или нет, решает педагог, который знает ребёнка.</span></li>
-    </ol>
-  </section>
+    <section class="result" id="result-card" aria-labelledby="h-result" hidden>
+      <div class="result-head">
+        <h2 id="h-result">Разбор плана</h2>
+        <button class="btn ghost small" id="print" type="button">Печать листа</button>
+      </div>
+      <p class="status-line" id="progress" role="status" hidden></p>
+      <section class="advice" id="advice" aria-label="Советы ИИ" hidden></section>
+      <div class="sheets" id="compare"></div>
+      <div class="legend" aria-label="Обозначения">
+        <span class="tag ok">пройдёт сам</span>
+        <span class="tag stumble">споткнётся</span>
+        <span class="tag lost">потеряет нить</span>
+        <span class="tag faded">не дочитает</span>
+      </div>
+    </section>
+  </div>
 </main>
 
-<footer class="wrap foot">Olshem · Тараз, Казахстан · прототип</footer>
+<footer class="wrap foot">Olshem · Тараз, Казахстан. ИИ советует, правила проверяют, решает педагог.</footer>
 
 <div id="print-sheet" aria-hidden="true"></div>
 <script type="module" src="app.js"></script>
