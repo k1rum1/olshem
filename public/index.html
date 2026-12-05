@@ -13,7 +13,7 @@
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#161513">
+<meta name="theme-color" content="#ffffff">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Onest:wght@400;500;600&display=swap" rel="stylesheet">
@@ -27,41 +27,16 @@
   </div>
 </header>
 
-<main class="app wrap">
-  <aside class="roster" aria-labelledby="h-roster">
-    <div class="roster-head">
-      <h2 id="h-roster">Ученики</h2>
-      <button class="btn small" id="student-add" type="button">Добавить</button>
-    </div>
+<nav class="roster" aria-labelledby="h-roster">
+  <div class="wrap roster-row">
+    <h2 id="h-roster">Ученики</h2>
     <div class="roster-list" id="roster"></div>
-    <p class="fine">Анкеты и история хранятся в этом браузере.</p>
-  </aside>
+    <button class="btn small" id="student-add" type="button">Добавить ученика</button>
+  </div>
+</nav>
 
+<main class="app wrap">
   <div class="work">
-    <section class="desk" aria-label="Рабочий стол">
-      <div class="panel">
-        <div class="panel-head">
-          <h2 id="h-profile">Анкета ученика</h2>
-          <button class="link fine" id="student-delete" type="button">Удалить</button>
-        </div>
-        <div class="student">
-          <label for="student-name">Ученик</label>
-          <input id="student-name" type="text" autocomplete="off" placeholder="Имя ученика">
-          <label for="student-note">Заключение ПМПК</label>
-          <textarea id="student-note" rows="2" placeholder="Заключение и рекомендации ПМПК"></textarea>
-          <label for="student-comments">Наблюдения учителя</label>
-          <textarea id="student-comments" rows="2" placeholder="Например: плохо переносит шум, устаёт к четвёртому уроку"></textarea>
-        </div>
-        <h3 class="sub-h" id="h-kind">Что ему трудно</h3>
-        <div class="profiles" id="profiles" role="radiogroup" aria-labelledby="h-kind"></div>
-        <div class="dials" id="dials" aria-label="Пределы профиля"></div>
-        <div class="suggest" id="suggest" hidden>
-          <button class="btn small" id="suggest-run" type="button">Подобрать пределы с ИИ</button>
-          <div class="suggest-out" id="suggest-out" role="status" hidden></div>
-        </div>
-        <p class="fine">ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы стартовые: их задаёт педагог.</p>
-      </div>
-
       <div class="panel">
         <div class="panel-head">
           <h2 id="h-material">План урока</h2>
@@ -81,8 +56,6 @@
           <div class="history-list" id="history-list"></div>
         </div>
       </div>
-    </section>
-
     <section class="result" id="result-card" aria-labelledby="h-result" hidden>
       <div class="result-head">
         <h2 id="h-result">Разбор плана</h2>
@@ -99,6 +72,29 @@
       </div>
     </section>
   </div>
+
+      <aside class="panel" aria-labelledby="h-profile">
+        <div class="panel-head">
+          <h2 id="h-profile">Анкета ученика</h2>
+          <button class="link fine" id="student-delete" type="button">Удалить</button>
+        </div>
+        <div class="student">
+          <label for="student-name">Ученик</label>
+          <input id="student-name" type="text" autocomplete="off" placeholder="Имя ученика">
+          <label for="student-note">Заключение ПМПК</label>
+          <textarea id="student-note" rows="2" placeholder="Заключение и рекомендации ПМПК"></textarea>
+          <label for="student-comments">Наблюдения учителя</label>
+          <textarea id="student-comments" rows="2" placeholder="Например: плохо переносит шум, устаёт к четвёртому уроку"></textarea>
+        </div>
+        <h3 class="sub-h" id="h-kind">Что ему трудно</h3>
+        <div class="profiles" id="profiles" role="radiogroup" aria-labelledby="h-kind"></div>
+        <div class="dials" id="dials" aria-label="Пределы профиля"></div>
+        <div class="suggest" id="suggest" hidden>
+          <button class="btn small" id="suggest-run" type="button">Подобрать пределы с ИИ</button>
+          <div class="suggest-out" id="suggest-out" role="status" hidden></div>
+        </div>
+        <p class="fine">ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы стартовые: их задаёт педагог. Анкеты и прошлые проверки хранятся в этом браузере.</p>
+      </aside>
 </main>
 
 <footer class="wrap foot">Olshem · Тараз, Казахстан. ИИ советует, правила проверяют, решает педагог.</footer>
