@@ -43,11 +43,17 @@
         <input id="student-name" type="text" autocomplete="off" placeholder="Имя ученика">
         <label for="student-note">Заключение ПМПК</label>
         <textarea id="student-note" rows="2" placeholder="Заключение и рекомендации ПМПК"></textarea>
+        <label for="student-comments">Наблюдения учителя</label>
+        <textarea id="student-comments" rows="2" placeholder="Например: плохо переносит шум, устаёт к четвёртому уроку"></textarea>
       </div>
       <h3 class="sub-h" id="h-kind">Что ему трудно</h3>
       <div class="profiles" id="profiles" role="radiogroup" aria-labelledby="h-kind"></div>
       <div class="dials" id="dials" aria-label="Пределы профиля"></div>
-      <p class="fine">Анкету педагог заполняет вместе с учеником при поступлении. ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы задаёт педагог.</p>
+      <div class="suggest" id="suggest" hidden>
+        <button class="btn small" id="suggest-run" type="button">Подобрать пределы с ИИ</button>
+        <div class="suggest-out" id="suggest-out" role="status" hidden></div>
+      </div>
+      <p class="fine">Анкету педагог заполняет вместе с учеником при поступлении. ИИ видит анкету целиком, чтобы советы были точнее: для этого нужно согласие родителей. Фраза до 15 слов и одно действие во фразе — из стандарта Easy Read, 2026. Остальные пределы стартовые: их задаёт педагог, а ИИ может предложить их по заключению и наблюдениям.</p>
     </div>
 
     <div class="panel">

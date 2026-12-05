@@ -13,13 +13,6 @@ const el = (tag, cls, text) => {
   return node;
 };
 
-// Значки профилей: постоянные строки, не данные пользователя.
-const ICONS = {
-  reading: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h11M4 18h7"/></svg>',
-  attention: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>',
-  memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><path d="M13 7.5h7M4 16.5h7"/></svg>',
-};
-
 const state = {
   profileId: 'attention',
   params: { ...PROFILES.find((x) => x.id === 'attention').params },
@@ -41,6 +34,7 @@ function loadStudent() {
     const saved = JSON.parse(localStorage.getItem(STUDENT_KEY) || '{}');
     $('student-name').value = typeof saved.name === 'string' ? saved.name : '';
     $('student-note').value = typeof saved.note === 'string' ? saved.note : '';
+    $('student-comments').value = typeof saved.comments === 'string' ? saved.comments : '';
   } catch {
     // хранилище недоступно: поля просто остаются пустыми
   }
@@ -48,7 +42,7 @@ function loadStudent() {
 
 function saveStudent() {
   try {
-    localStorage.setItem(STUDENT_KEY, JSON.stringify({ name: $('student-name').value, note: $('student-note').value }));
+    localStorage.setItem(STUDENT_KEY, JSON.stringify({ name: $('student-name').value, note: $('student-note').value, comments: $('student-comments').value }));
   } catch {
     // без хранилища данные живут до закрытия вкладки
   }
@@ -64,15 +58,12 @@ function renderProfiles() {
     btn.type = 'button';
     btn.setAttribute('role', 'radio');
     btn.setAttribute('aria-checked', String(p.id === state.profileId));
-    const ico = el('span', 'ico');
-    ico.innerHTML = ICONS[p.id] || '';
-    ico.setAttribute('aria-hidden', 'true');
-    const body = el('span');
-    body.append(el('b', null, p.title), el('small', null, p.note));
-    btn.append(ico, body);
+    btn.textContent = p.title;
+    btn.title = p.note;
     btn.addEventListener('click', () => selectProfile(p.id));
     box.append(btn);
   }
+  box.append(el('p', 'pnote', PROFILES.find((p) => p.id === state.profileId).note));
 }
 
 function renderDials() {
@@ -115,7 +106,79 @@ function selectProfile(id) {
   state.params = { ...profile.params };
   renderProfiles();
   renderDials();
+  hideSuggestion();
   recheck();
+}
+
+// ---------- ИИ предлагает пределы по заключению ПМПК и наблюдениям учителя ----------
+
+let suggestRun = 0;
+
+function hideSuggestion() {
+  suggestRun++;
+  $('suggest-out').hidden = true;
+  $('suggest-run').disabled = false;
+}
+
+async function suggestLimits() {
+  const out = $('suggest-out');
+  const button = $('suggest-run');
+  const note = $('student-note').value.trim();
+  const comments = $('student-comments').value.trim();
+  const run = ++suggestRun;
+  out.hidden = false;
+  out.classList.remove('error');
+  if (!note && !comments) {
+    out.replaceChildren(el('p', null, 'Сначала запишите заключение ПМПК или наблюдения учителя.'));
+    return;
+  }
+  const status = el('p', null, 'ИИ читает анкету');
+  out.replaceChildren(status);
+  button.disabled = true;
+  try {
+    const before = normalizeParams(state.params);
+    const kind = PROFILES.find((x) => x.id === state.profileId).title;
+    const data = await askAI('/api/profile', { params: before, kind, note, comments }, (left) => {
+      if (run === suggestRun) status.textContent = `ИИ-сервис занят. Повтор через ${left} с`;
+    }, () => {
+      if (run === suggestRun) status.textContent = 'ИИ читает анкету';
+    });
+    if (run !== suggestRun) return;
+    const after = normalizeParams(data.params);
+    const changed = Object.keys(PARAM_LABELS).filter((key) => after[key] !== before[key]);
+    out.replaceChildren(el('h4', null, 'Что предлагает ИИ'));
+    if (!changed.length) out.append(el('p', null, 'Менять пределы не нужно.'));
+    for (const key of changed) out.append(el('p', 'change', `${PARAM_LABELS[key].title}: ${before[key]} → ${after[key]}`));
+    for (const line of data.reasons || []) out.append(el('p', null, String(line)));
+    if ((data.lesson || []).length) {
+      out.append(el('h4', null, 'Что учесть на уроке'));
+      for (const line of data.lesson) out.append(el('p', null, String(line)));
+    }
+    if (changed.length) {
+      const row = el('div', 'row');
+      const apply = el('button', 'btn small', 'Применить');
+      const keep = el('button', 'btn small ghost', 'Не менять');
+      apply.type = keep.type = 'button';
+      const done = (text) => {
+        row.replaceChildren(el('span', 'fine', text));
+      };
+      apply.addEventListener('click', () => {
+        state.params = { ...after };
+        renderDials();
+        recheck();
+        done('Пределы изменены. Их можно поправить вручную.');
+      });
+      keep.addEventListener('click', () => done('Пределы остались прежними.'));
+      row.append(apply, keep);
+      out.append(row);
+    }
+  } catch (error) {
+    if (run !== suggestRun) return;
+    out.classList.add('error');
+    out.replaceChildren(el('p', null, error.message));
+  } finally {
+    if (run === suggestRun) button.disabled = false;
+  }
 }
 
 // ---------- материал ----------
@@ -374,7 +437,8 @@ async function askAdvice(text, result) {
     const kind = PROFILES.find((x) => x.id === state.profileId).title;
     const data = await askAI('/api/review', {
       text, params: normalizeParams(state.params), kind,
-      name: $('student-name').value.trim(), note: $('student-note').value.trim(), issues: summarizeIssues(result),
+      name: $('student-name').value.trim(), note: $('student-note').value.trim(),
+      comments: $('student-comments').value.trim(), issues: summarizeIssues(result),
     }, (left) => {
       if (run === adviceRun) status.textContent = `ИИ-сервис занят. Повтор через ${left} с`;
     }, () => {
@@ -544,6 +608,7 @@ async function loadStatus() {
   } catch {
     state.ai = false;
   }
+  $('suggest').hidden = !state.ai;
   syncButtons();
   // План могли проверить раньше, чем пришёл ответ о подключении ИИ (пример по ссылке).
   if (state.ai && state.original && !state.adapted && $('advice').hidden) {
@@ -567,6 +632,8 @@ $('text').value = SAMPLES[0].text;
 loadStudent();
 $('student-name').addEventListener('input', saveStudent);
 $('student-note').addEventListener('input', saveStudent);
+$('student-comments').addEventListener('input', saveStudent);
+$('suggest-run').addEventListener('click', suggestLimits);
 renderProfiles();
 renderDials();
 renderSamples();

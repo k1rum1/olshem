@@ -23,6 +23,42 @@ export const PROFILES = [
     note: 'Держит одно действие и мало данных',
     params: { maxSyllables: 4, maxWords: 15, maxSteps: 1, span: 3, maxNumbers: 2, volume: 10 },
   },
+  {
+    id: 'speech',
+    title: 'Нарушения речи',
+    note: 'Трудно понять длинную фразу',
+    params: { maxSyllables: 4, maxWords: 10, maxSteps: 1, span: 3, maxNumbers: 3, volume: 12 },
+  },
+  {
+    id: 'intellect',
+    title: 'Нарушения интеллекта',
+    note: 'Нужны короткие фразы и малый объём',
+    params: { maxSyllables: 3, maxWords: 8, maxSteps: 1, span: 2, maxNumbers: 2, volume: 8 },
+  },
+  {
+    id: 'autism',
+    title: 'Аутизм',
+    note: 'Нужен чёткий порядок шагов',
+    params: { maxSyllables: 5, maxWords: 10, maxSteps: 1, span: 3, maxNumbers: 3, volume: 12 },
+  },
+  {
+    id: 'hearing',
+    title: 'Нарушения слуха',
+    note: 'Опирается на текст, словарь меньше',
+    params: { maxSyllables: 4, maxWords: 10, maxSteps: 1, span: 3, maxNumbers: 3, volume: 12 },
+  },
+  {
+    id: 'vision',
+    title: 'Нарушения зрения',
+    note: 'Читает медленно, устаёт от объёма',
+    params: { maxSyllables: 5, maxWords: 15, maxSteps: 2, span: 3, maxNumbers: 3, volume: 10 },
+  },
+  {
+    id: 'motor',
+    title: 'Нарушения движения',
+    note: 'Пишет медленно, нужен меньший объём',
+    params: { maxSyllables: 5, maxWords: 15, maxSteps: 2, span: 4, maxNumbers: 3, volume: 10 },
+  },
 ];
 
 export const PARAM_LABELS = {

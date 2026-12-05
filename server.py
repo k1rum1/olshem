@@ -126,7 +126,25 @@ REVIEW_SYSTEM = """Ты методист по инклюзивному обра�
 заменяй другим, коротким словом, а не убирай соседние слова.
 
 Ты не знаешь ребёнка, а учитель знает. Пиши как коллега, который предлагает, а не как проверяющий. \
-Опирайся на рекомендации ПМПК, но сам диагнозов не ставь и ученика не оценивай. Пиши на языке плана простым текстом, без разметки."""
+Опирайся на рекомендации ПМПК и на наблюдения учителя: если учитель записал, что ученику мешает \
+(шум, усталость, спешка), учти это в советах. Сам диагнозов не ставь и ученика не оценивай. Пиши на языке плана простым текстом, без разметки."""
+
+PROFILE_SYSTEM = """Ты методист по инклюзивному образованию в Казахстане. По записям педагога об ученике \
+ты предлагаешь стартовые пределы текста для учебных материалов: длину слов и фраз, число действий \
+и чисел во фразе, сколько фраз подряд ученик читает без паузы и сколько фраз выдерживает всего.
+
+Тебе дают тип трудностей, текущие пределы с допустимыми границами, заключение ПМПК и наблюдения учителя. \
+Меняй предел только тогда, когда записи дают для этого основание. Если основания нет, оставь число как есть. \
+Диагнозов не ставь и ученика не оценивай. Последнее слово за педагогом: ты только предлагаешь.
+
+Верни только JSON, без пояснений и без разметки:
+{"params": {"maxSyllables": 4, "maxWords": 10, "maxSteps": 1, "span": 2, "maxNumbers": 3, "volume": 10}, "reasons": ["..."], "lesson": ["..."]}
+
+reasons: от одной до четырёх коротких фраз. Каждая говорит, какой предел вы предлагаете изменить и на какие \
+слова педагога опираетесь. Если ничего менять не нужно, скажи это одной фразой.
+lesson: до трёх коротких советов по условиям урока, которых пределы текста не покрывают: шум, место в классе, \
+перерывы, наглядность. Опирайся только на записи педагога. Если таких записей нет, верни пустой список.
+Обращайся к учителю на «вы». Пиши по-русски, каждая фраза не длиннее двадцати пяти слов."""
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
@@ -182,7 +200,7 @@ def clean_params(raw):
 
 def plain(text):
     """Убирает служебные метки, чтобы текст учителя не мог закрыть блок материала в запросе к ИИ."""
-    return re.sub(r"</?\s*(?:material|previous|plan)\s*>", " ", text, flags=re.I)
+    return re.sub(r"</?\s*(?:material|previous|plan|note|comments)\s*>", " ", text, flags=re.I)
 
 
 def build_request(text, params, previous, issues):
@@ -212,7 +230,7 @@ def adapt(text, params, previous, issues):
     return call_model(SYSTEM, build_request(text, params, previous, issues), effort)
 
 
-def review(text, params, kind, issues, note="", name=""):
+def review(text, params, kind, issues, note="", name="", comments=""):
     """Советы по плану урока. ИИ видит анкету целиком: имя ученика и заключение ПМПК.
 
     Это персональные данные ребёнка о здоровье, и они уходят внешнему ИИ-сервису.
@@ -222,6 +240,7 @@ def review(text, params, kind, issues, note="", name=""):
     user = (
         f"Имя ученика: {name or 'не указано'}\n"
         f"Заключение и рекомендации ПМПК (записал педагог): {note or 'не указаны'}\n"
+        f"Наблюдения учителя: {comments or 'не указаны'}\n"
         f"Тип трудностей ученика: {kind or 'не указан'}\n"
         f"Пределы из анкеты: слов во фразе до {params['maxWords']}, действий во фразе до {params['maxSteps']}, "
         f"слогов в слове до {params['maxSyllables']}, фраз подряд без паузы до {params['span']}, "
@@ -230,6 +249,32 @@ def review(text, params, kind, issues, note="", name=""):
         f"Замечания программы:\n{found}"
     )
     return call_model(REVIEW_SYSTEM, user, EFFORT_REVIEW)
+
+
+NAMES = {
+    "maxSyllables": "слогов в слове", "maxWords": "слов во фразе", "maxSteps": "действий во фразе",
+    "span": "фраз подряд без паузы", "maxNumbers": "чисел во фразе", "volume": "фраз в материале",
+}
+
+
+def suggest(params, kind, note, comments):
+    """Предложить пределы анкеты по заключению ПМПК и наблюдениям учителя."""
+    limits = "\n".join(
+        f"- {key} ({NAMES[key]}): сейчас {params[key]}, можно от {lo} до {hi}" for key, (lo, hi) in PARAM_LIMITS.items()
+    )
+    user = (
+        f"Тип трудностей: {kind or 'не указан'}\n\nТекущие пределы:\n{limits}\n\n"
+        f"Заключение и рекомендации ПМПК:\n<note>\n{note or 'не указаны'}\n</note>\n\n"
+        f"Наблюдения учителя:\n<comments>\n{comments or 'не указаны'}\n</comments>"
+    )
+    raw, model = call_model(PROFILE_SYSTEM, user, EFFORT_REVIEW)
+    try:
+        data = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        new = clean_params({**params, **{k: v for k, v in data["params"].items() if k in PARAM_LIMITS}})
+        lines = lambda key, n: [str(x).strip()[:300] for x in (data.get(key) or []) if str(x).strip()][:n]
+        return {"params": new, "reasons": lines("reasons", 4), "lesson": lines("lesson", 3), "model": model}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ApiProblem(502, "ai_error", "ИИ ответил не по форме. Нажмите кнопку ещё раз.")
 
 
 class Busy(Exception):
@@ -471,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?", 1)[0]
-        if route not in ("/api/adapt", "/api/review"):
+        if route not in ("/api/adapt", "/api/review", "/api/profile"):
             return self.send_json(404, {"error": "not_found", "message": "Нет такого адреса."})
         try:
             self.handle_ai(route)
@@ -495,12 +540,21 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiProblem(413, "too_big", "Запрос пустой или слишком большой.")
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
-            text = plain(str(data["text"])).strip()
             params = clean_params(data["params"])
+            text = plain(str(data.get("text", "") if route == "/api/profile" else data["text"])).strip()
             if not isinstance(data.get("issues") or [], list):
                 raise ValueError("issues")
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             raise ApiProblem(400, "bad_input", "Запрос составлен неверно.")
+        if route == "/api/profile":
+            kind = str(data.get("kind") or "").strip()[:80]
+            note = plain(str(data.get("note") or "")).strip()[:1500]
+            comments = plain(str(data.get("comments") or "")).strip()[:1500]
+            if not note and not comments:
+                raise ApiProblem(400, "empty_text", "Сначала запишите заключение ПМПК или наблюдения.")
+            if not allowed(self.client_ip()):
+                raise ApiProblem(429, "rate", "Слишком много запросов с вашего адреса. Подождите несколько минут.")
+            return self.send_json(200, suggest(params, kind, note, comments))
         if not text:
             raise ApiProblem(400, "empty_text", "Вставьте материал.")
         if len(text) > MAX_TEXT:
@@ -514,7 +568,8 @@ class Handler(BaseHTTPRequestHandler):
             found = [str(x)[:300] for x in (data.get("issues") or [])][:12]
             note = str(data.get("note") or "").strip()[:1500]
             name = str(data.get("name") or "").strip()[:80]
-            result, model = review(text, params, kind, found, note, name)
+            comments = plain(str(data.get("comments") or "")).strip()[:1500]
+            result, model = review(text, params, kind, found, note, name, comments)
         else:
             result, model = adapt(text, params, previous, issues)
         self.send_json(200, {"text": result, "model": model})
