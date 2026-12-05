@@ -27,6 +27,9 @@ const KK_STEMS = [
   'қара', 'сана', 'өлше', 'толтыр', 'ата', 'көрсет', 'құр', 'жаса', 'тексер', 'қос', 'азайт',
   'көбейт', 'айт', 'тыңда', 'орында', 'анықта', 'сипатта', 'құй', 'сал', 'араластыр', 'бақыла',
 ];
+// Обращение на «ты»: голая основа в конце фразы («Мәтінді оқы.»). В середине фразы
+// основа может быть другим словом («қара» — чёрный), поэтому смотрим только конец.
+const KK_BARE = new Set(KK_STEMS);
 const KK_IMPERATIVE = new RegExp('^(?:' + KK_STEMS.join('|') + ')(?:ңыз|ңіз|ыңыз|іңіз|ңдар|ңдер|ыңдар|іңдер)$');
 
 // Причастия и деепричастия: признак оборота, который утяжеляет фразу.
@@ -75,6 +78,8 @@ export function countActions(sentence) {
   const list = words(sentence).map((w) => w.toLowerCase());
   let n = 0;
   for (const w of list) if (RU_IMPERATIVE.test(w) || KK_IMPERATIVE.test(w)) n++;
+  const last = list[list.length - 1];
+  if (last && list.length > 1 && KK_BARE.has(last)) n++;
   if (RU_MODAL.test(sentence.toLowerCase())) {
     for (const w of list) if (RU_INFINITIVE.test(w)) n++;
   }

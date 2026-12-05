@@ -128,6 +128,12 @@ REVIEW_SYSTEM = """Ты методист по инклюзивному обра�
 Ты не знаешь ребёнка, а учитель знает. Пиши как коллега, который предлагает, а не как проверяющий. \
 Опирайся на рекомендации ПМПК, но сам диагнозов не ставь и ученика не оценивай. Пиши на языке плана простым текстом, без разметки."""
 
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
+
 _hits = defaultdict(deque)
 _hits_lock = threading.Lock()
 
@@ -156,6 +162,9 @@ def allowed(ip):
             q.popleft()
         if len(q) >= RATE_LIMIT:
             return False
+        if len(_hits) > 5000:  # не даём таблице адресов расти без конца
+            for key in [k for k, v in _hits.items() if not v or now - v[-1] > RATE_WINDOW]:
+                del _hits[key]
         q.append(now)
         return True
 
@@ -169,6 +178,11 @@ def clean_params(raw):
             raise ValueError(f"нет параметра {key}")
         out[key] = max(lo, min(hi, value))
     return out
+
+
+def plain(text):
+    """Убирает служебные метки, чтобы текст учителя не мог закрыть блок материала в запросе к ИИ."""
+    return re.sub(r"</?\s*(?:material|previous|plan)\s*>", " ", text, flags=re.I)
 
 
 def build_request(text, params, previous, issues):
@@ -396,13 +410,19 @@ class ApiProblem(Exception):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Olshem/0.1"
+    timeout = 30  # секунд на чтение запроса: зависшее соединение не держит поток вечно
 
     def log_message(self, fmt, *args):  # в лог идёт только строка запроса, без тел
         print(f"{self.client_ip()} {fmt % args}", flush=True)
 
     def client_ip(self):
-        forwarded = self.headers.get("X-Forwarded-For", "") if self.headers else ""
-        return forwarded.split(",")[0].strip() or self.client_address[0]
+        if not self.headers:
+            return self.client_address[0]
+        # X-Real-IP ставит сам хостинг. Первое значение X-Forwarded-For может подделать клиент,
+        # поэтому берём последнее: его дописывает прокси хостинга.
+        real = self.headers.get("X-Real-IP", "").strip()
+        forwarded = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        return (real or forwarded or self.client_address[0])[:60]
 
     def send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -441,6 +461,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if target.name != "tests.html":  # страница тестов служебная, в ней встроенный скрипт
+            self.send_header("Content-Security-Policy", CSP)
         self.end_headers()
         if not head:
             self.wfile.write(data)
@@ -471,15 +495,17 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiProblem(413, "too_big", "Запрос пустой или слишком большой.")
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
-            text = str(data["text"]).strip()
+            text = plain(str(data["text"])).strip()
             params = clean_params(data["params"])
+            if not isinstance(data.get("issues") or [], list):
+                raise ValueError("issues")
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             raise ApiProblem(400, "bad_input", "Запрос составлен неверно.")
         if not text:
             raise ApiProblem(400, "empty_text", "Вставьте материал.")
         if len(text) > MAX_TEXT:
             raise ApiProblem(413, "long_text", f"Материал длиннее {MAX_TEXT} символов. Разделите его на части.")
-        previous = str(data.get("previous") or "").strip()[:MAX_TEXT]
+        previous = plain(str(data.get("previous") or "")).strip()[:MAX_TEXT]
         issues = [str(x)[:300] for x in (data.get("issues") or [])][:12] if previous else []
         if not allowed(self.client_ip()):
             raise ApiProblem(429, "rate", "Слишком много запросов с вашего адреса. Подождите несколько минут.")
