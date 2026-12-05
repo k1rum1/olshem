@@ -125,6 +125,10 @@ REVIEW_SYSTEM = """Ты методист по инклюзивному обра�
 Если предлагаешь замену, она должна укладываться в пределы анкеты: длинное обычное слово \
 заменяй другим, коротким словом, а не убирай соседние слова.
 
+Если в анкете несколько учеников, план один на весь класс, а пределы даны общие: самые строгие из их анкет. \
+Тогда давай советы, которые подходят всем этим ученикам сразу. Если одному из них нужно что-то отдельное, \
+назови его по имени и скажи, что именно.
+
 Ты не знаешь ребёнка, а учитель знает. Пиши как коллега, который предлагает, а не как проверяющий. \
 Опирайся на рекомендации ПМПК и на наблюдения учителя: если учитель записал, что ученику мешает \
 (шум, усталость, спешка), учти это в советах. Сам диагнозов не ставь и ученика не оценивай. Пиши на языке плана простым текстом, без разметки."""
@@ -569,6 +573,19 @@ class Handler(BaseHTTPRequestHandler):
             note = str(data.get("note") or "").strip()[:1500]
             name = str(data.get("name") or "").strip()[:80]
             comments = plain(str(data.get("comments") or "")).strip()[:1500]
+            group = data.get("students")
+            if isinstance(group, list) and len(group) > 1:
+                # Класс: план один на нескольких учеников, анкеты идут списком.
+                cut = lambda value, n: plain(str(value or "")).strip()[:n]
+                rows = [g for g in group if isinstance(g, dict)][:8]
+                who = [cut(g.get("name"), 60) or f"ученик {i + 1}" for i, g in enumerate(rows)]
+                name = ", ".join(who)
+                kind = f"в классе {len(rows)} учеников с особыми потребностями, план один на всех"
+                note = "\n" + "\n".join(
+                    f"- {w} ({cut(g.get('kind'), 60) or 'тип не указан'}): {cut(g.get('note'), 600) or 'не указано'}"
+                    for w, g in zip(who, rows))
+                comments = "\n" + "\n".join(
+                    f"- {w}: {cut(g.get('comments'), 600) or 'не указаны'}" for w, g in zip(who, rows))
             result, model = review(text, params, kind, found, note, name, comments)
         else:
             result, model = adapt(text, params, previous, issues)

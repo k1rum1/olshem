@@ -23,75 +23,153 @@ const state = {
 };
 let timers = [];
 
-// ---------- ученики ----------
-// Анкеты и история проверок хранятся в localStorage этого браузера.
-// В ИИ анкета уходит с запросом советов (/api/review) и подбора пределов (/api/profile).
+// ---------- классы и ученики ----------
+// Класс — это вкладка сверху. В классе несколько учеников, у каждого своя анкета.
+// План проверяется и переписывается сразу под всех учеников класса: берутся самые строгие пределы.
+// Всё хранится в localStorage этого браузера. В ИИ анкеты уходят с запросом советов (/api/review)
+// и подбора пределов (/api/profile).
 
-const STORE_KEY = 'olshem.students';
-const OLD_KEY = 'olshem.student'; // прежний формат: одна анкета
+const STORE_KEY = 'olshem.classes';
+const PREV_KEY = 'olshem.students'; // прежний формат: список учеников без классов
+const OLD_KEY = 'olshem.student'; // самый первый формат: одна анкета
 const HISTORY_MAX = 20;
-let students = [];
-let current = null;
+let classes = [];
+let room = null; // открытый класс
+let current = null; // ученик, чья анкета открыта
+
+const newId = (prefix) => `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+const str = (v) => (typeof v === 'string' ? v : '');
 
 function blankStudent(extra) {
   const profile = PROFILES.find((x) => x.id === 'attention');
   return Object.assign({
-    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
-    name: '', note: '', comments: '', profileId: profile.id, params: { ...profile.params }, history: [],
+    id: newId('s'), name: '', note: '', comments: '', profileId: profile.id, params: { ...profile.params },
   }, extra || {});
 }
 
+function blankClass(extra) {
+  return Object.assign({ id: newId('c'), name: '', students: [blankStudent()], history: [] }, extra || {});
+}
+
+function cleanStudent(s) {
+  return {
+    id: str(s.id) || newId('s'), name: str(s.name), note: str(s.note), comments: str(s.comments),
+    profileId: PROFILES.some((p) => p.id === s.profileId) ? s.profileId : 'attention',
+    params: normalizeParams(s.params),
+  };
+}
+
+const cleanHistory = (list) => (Array.isArray(list) ? list : [])
+  .filter((h) => h && typeof h.text === 'string').slice(0, HISTORY_MAX);
+
 function persist() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ current: current.id, students }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ room: room.id, student: current.id, classes }));
   } catch {
     // без хранилища данные живут до закрытия вкладки
   }
 }
 
-function loadStudents() {
-  const text = (v) => (typeof v === 'string' ? v : '');
-  let wanted = '';
+function loadClasses() {
+  let wantRoom = '';
+  let wantStudent = '';
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-    if (saved && Array.isArray(saved.students)) {
-      wanted = saved.current;
-      students = saved.students.filter((s) => s && typeof s.id === 'string').map((s) => ({
-        id: s.id, name: text(s.name), note: text(s.note), comments: text(s.comments),
-        profileId: PROFILES.some((p) => p.id === s.profileId) ? s.profileId : 'attention',
-        params: normalizeParams(s.params),
-        history: (Array.isArray(s.history) ? s.history : []).filter((h) => h && typeof h.text === 'string').slice(0, HISTORY_MAX),
-      }));
+    if (saved && Array.isArray(saved.classes)) {
+      wantRoom = saved.room;
+      wantStudent = saved.student;
+      classes = saved.classes.filter((c) => c && Array.isArray(c.students)).map((c) => ({
+        id: str(c.id) || newId('c'), name: str(c.name),
+        students: c.students.filter(Boolean).map(cleanStudent), history: cleanHistory(c.history),
+      })).filter((c) => c.students.length);
     }
-    if (!students.length) {
+    if (!classes.length) {
+      const prev = JSON.parse(localStorage.getItem(PREV_KEY) || 'null');
+      if (prev && Array.isArray(prev.students) && prev.students.length) {
+        const history = prev.students.flatMap((s) => cleanHistory(s && s.history)).sort((a, b) => b.at - a.at);
+        classes = [blankClass({ students: prev.students.filter(Boolean).map(cleanStudent), history: history.slice(0, HISTORY_MAX) })];
+      }
+    }
+    if (!classes.length) {
       const old = JSON.parse(localStorage.getItem(OLD_KEY) || '{}');
-      students = [blankStudent({ name: text(old.name), note: text(old.note), comments: text(old.comments) })];
+      classes = [blankClass({ students: [blankStudent({ name: str(old.name), note: str(old.note), comments: str(old.comments) })] })];
     }
   } catch {
-    students = [];
+    classes = [];
   }
-  if (!students.length) students = [blankStudent()];
-  openStudent(students.find((s) => s.id === wanted) || students[0], true);
+  if (!classes.length) classes = [blankClass()];
+  room = classes.find((c) => c.id === wantRoom) || classes[0];
+  openStudent(room.students.find((s) => s.id === wantStudent) || room.students[0], true);
 }
+
+const className = (c) => c.name.trim() || 'Класс без названия';
+const studentName = (s) => s.name.trim() || 'Без имени';
 
 function renderRoster() {
   const box = $('roster');
   box.replaceChildren();
-  for (const s of students) {
+  for (const c of classes) {
     const btn = el('button', 'pupil');
     btn.type = 'button';
-    if (s === current) btn.setAttribute('aria-current', 'true');
-    const kind = PROFILES.find((p) => p.id === s.profileId).title;
-    btn.append(el('b', null, s.name.trim() || 'Без имени'), el('small', null, kind));
+    if (c === room) btn.setAttribute('aria-current', 'true');
+    btn.append(el('b', null, className(c)));
+    btn.title = c.students.map(studentName).join(', ');
     btn.addEventListener('click', () => {
-      if (s !== current && !state.busy) openStudent(s);
+      if (c !== room && !state.busy) openClass(c);
     });
     box.append(btn);
   }
 }
 
-function openStudent(student, first) {
+function renderPupils() {
+  const box = $('pupils');
+  box.replaceChildren();
+  for (const s of room.students) {
+    const btn = el('button', 'profile');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(s === current));
+    btn.setAttribute('aria-checked', String(s === current));
+    btn.textContent = studentName(s);
+    btn.title = PROFILES.find((p) => p.id === s.profileId).title;
+    btn.addEventListener('click', () => {
+      if (s !== current && !state.busy) openStudent(s, true);
+    });
+    box.append(btn);
+  }
+}
+
+// Пределы, по которым проверяется план: самые строгие из анкет всех учеников класса.
+function limits() {
+  if (state.preview || !room) return normalizeParams(state.params);
+  const out = {};
+  for (const key of Object.keys(PARAM_LABELS)) {
+    out[key] = Math.min(...room.students.map((s) => (s === current ? state.params : s.params)[key]));
+  }
+  return normalizeParams(out);
+}
+
+function renderClassLimits() {
+  const node = $('class-limits');
+  const many = room.students.length > 1;
+  node.hidden = !many;
+  if (!many) return;
+  const p = limits();
+  node.textContent = `План проверяется сразу под всех учеников класса (${room.students.length}): берутся самые строгие пределы из анкет. `
+    + `Слогов в слове ${p.maxSyllables}, слов во фразе ${p.maxWords}, действий ${p.maxSteps}, `
+    + `фраз подряд ${p.span}, чисел ${p.maxNumbers}, фраз всего ${p.volume}.`;
+}
+
+function openClass(c) {
+  room = c;
+  $('class-name').value = c.name;
+  openStudent(c.students[0]);
+}
+
+// keep: остаться на том же разборе (сменили ученика внутри класса)
+function openStudent(student, keep) {
   current = student;
+  $('class-name').value = room.name;
   $('student-name').value = student.name;
   $('student-note').value = student.note;
   $('student-comments').value = student.comments;
@@ -101,14 +179,17 @@ function openStudent(student, first) {
   renderProfiles();
   renderDials();
   hideSuggestion();
-  if (!first) clearResult();
+  if (!keep) clearResult();
   renderRoster();
+  renderPupils();
+  renderClassLimits();
   renderHistory();
   persist();
 }
 
 function saveStudent() {
   if (!current) return;
+  room.name = $('class-name').value;
   current.name = $('student-name').value;
   current.note = $('student-note').value;
   current.comments = $('student-comments').value;
@@ -119,30 +200,67 @@ function saveStudent() {
   }
   persist();
   renderRoster();
+  renderPupils();
+  renderClassLimits();
+}
+
+function addClass() {
+  if (state.busy) return;
+  const c = blankClass();
+  classes.push(c);
+  openClass(c);
+  $('class-name').focus();
+}
+
+function deleteClass() {
+  if (state.busy) return;
+  if (!window.confirm(`Удалить «${className(room)}» вместе с анкетами учеников и прошлыми проверками?`)) return;
+  classes = classes.filter((c) => c !== room);
+  if (!classes.length) classes = [blankClass()];
+  openClass(classes[0]);
 }
 
 function addStudent() {
   if (state.busy) return;
   const student = blankStudent();
-  students.push(student);
-  openStudent(student);
+  room.students.push(student);
+  openStudent(student, true);
+  recheck();
   $('student-name').focus();
 }
 
 function deleteStudent() {
   if (state.busy) return;
-  const name = current.name.trim() || 'Без имени';
-  if (!window.confirm(`Удалить анкету «${name}» и её прошлые проверки?`)) return;
-  students = students.filter((s) => s !== current);
-  if (!students.length) students = [blankStudent()];
-  openStudent(students[0]);
+  if (!window.confirm(`Удалить анкету «${studentName(current)}»?`)) return;
+  room.students = room.students.filter((s) => s !== current);
+  if (!room.students.length) room.students = [blankStudent()];
+  openStudent(room.students[0], true);
+  recheck();
+}
+
+// Что уходит в ИИ за советами: анкеты всех учеников класса и общие пределы.
+function reviewPayload(text, result) {
+  const kindOf = (s) => PROFILES.find((p) => p.id === (s === current ? state.profileId : s.profileId)).title;
+  const payload = { text, params: limits(), issues: summarizeIssues(result) };
+  if (room.students.length > 1 && !state.preview) {
+    payload.students = room.students.map((s) => ({
+      name: s.name.trim(), kind: kindOf(s), note: s.note.trim(), comments: s.comments.trim(),
+    }));
+    payload.kind = 'несколько учеников в одном классе';
+  } else {
+    Object.assign(payload, {
+      kind: kindOf(current), name: $('student-name').value.trim(),
+      note: $('student-note').value.trim(), comments: $('student-comments').value.trim(),
+    });
+  }
+  return payload;
 }
 
 function renderHistory() {
   const list = $('history-list');
   list.replaceChildren();
-  $('history').hidden = !current.history.length;
-  for (const h of current.history) {
+  $('history').hidden = !room.history.length;
+  for (const h of room.history) {
     const btn = el('button', 'past');
     btn.type = 'button';
     const title = (h.text.split('\n').find((line) => line.trim()) || '').trim().slice(0, 60);
@@ -161,11 +279,11 @@ function renderHistory() {
   }
 }
 
-// Запоминаем проверенный план у текущего ученика. Готовые примеры в историю не идут.
+// Запоминаем проверенный план у открытого класса. Готовые примеры в историю не идут.
 function remember(text, result) {
-  if (!current || !result.total || currentSample()) return;
+  if (!room || !result.total || currentSample()) return;
   const entry = { at: Date.now(), text, hard: hardCount(result), total: result.total };
-  current.history = [entry, ...current.history.filter((h) => h.text !== text)].slice(0, HISTORY_MAX);
+  room.history = [entry, ...room.history.filter((h) => h.text !== text)].slice(0, HISTORY_MAX);
   persist();
   renderHistory();
 }
@@ -539,7 +657,7 @@ function toResult() {
 function check(animate = true) {
   const text = $('text').value.trim();
   if (!text) return;
-  state.original = { text, result: analyze(text, state.params) };
+  state.original = { text, result: analyze(text, limits()) };
   state.adapted = null;
   setProgress('');
   renderResult(animate);
@@ -563,12 +681,7 @@ async function askAdvice(text, result) {
   box.replaceChildren(el('h3', null, 'Советы ИИ'), status);
   box.hidden = false;
   try {
-    const kind = PROFILES.find((x) => x.id === state.profileId).title;
-    const data = await askAI('/api/review', {
-      text, params: normalizeParams(state.params), kind,
-      name: $('student-name').value.trim(), note: $('student-note').value.trim(),
-      comments: $('student-comments').value.trim(), issues: summarizeIssues(result),
-    }, (left) => {
+    const data = await askAI('/api/review', reviewPayload(text, result), (left) => {
       if (run === adviceRun) status.textContent = `ИИ-сервис занят. Повтор через ${left} с`;
     }, () => {
       if (run === adviceRun) status.textContent = 'ИИ читает план';
@@ -592,8 +705,8 @@ async function askAdvice(text, result) {
 // Пределы изменились: пересчитываем то, что уже показано, без анимации.
 function recheck() {
   if (!state.original) return;
-  state.original.result = analyze(state.original.text, state.params);
-  if (state.adapted) state.adapted.result = analyze(state.adapted.text, state.params);
+  state.original.result = analyze(state.original.text, limits());
+  if (state.adapted) state.adapted.result = analyze(state.adapted.text, limits());
   renderResult(false);
 }
 
@@ -668,7 +781,7 @@ async function askAI(url, payload, onWait, onResume, retries = BUSY_RETRIES) {
 async function adaptWithAI() {
   const text = $('text').value.trim();
   if (!text || state.busy) return;
-  const params = normalizeParams(state.params);
+  const params = limits();
   state.busy = true;
   syncButtons();
   state.original = { text, result: analyze(text, params) };
@@ -725,7 +838,7 @@ async function adaptWithAI() {
 function printSheet() {
   const source = state.adapted || state.original;
   if (!source) return;
-  const name = $('student-name').value.trim();
+  const name = room.students.length > 1 ? room.name.trim() : $('student-name').value.trim();
   $('print-sheet').textContent = (name ? `${name}\n\n` : '') + source.text;
   window.print();
 }
@@ -747,12 +860,15 @@ async function loadStatus() {
   }
 }
 
-loadStudents();
+loadClasses();
 // Пока проверок нет, в поле лежит пример плана: видно, что вставлять.
-if (!students.some((x) => x.history.length)) $('text').value = SAMPLES[0].text;
+if (!classes.some((x) => x.history.length)) $('text').value = SAMPLES[0].text;
 renderHistory();
 $('student-add').addEventListener('click', addStudent);
 $('student-delete').addEventListener('click', deleteStudent);
+$('class-add').addEventListener('click', addClass);
+$('class-delete').addEventListener('click', deleteClass);
+$('class-name').addEventListener('input', saveStudent);
 $('student-name').addEventListener('input', saveStudent);
 $('student-note').addEventListener('input', saveStudent);
 $('student-comments').addEventListener('input', saveStudent);

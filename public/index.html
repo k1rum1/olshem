@@ -29,9 +29,9 @@
 
 <nav class="roster" aria-labelledby="h-roster">
   <div class="wrap roster-row">
-    <h2 id="h-roster">Ученики</h2>
+    <h2 id="h-roster">Классы</h2>
     <div class="roster-list" id="roster"></div>
-    <button class="btn small" id="student-add" type="button">Добавить ученика</button>
+    <button class="btn small" id="class-add" type="button">Добавить класс</button>
   </div>
 </nav>
 
@@ -73,8 +73,21 @@
     </section>
   </div>
 
-      <aside class="panel" aria-labelledby="h-profile">
+      <aside class="panel" aria-labelledby="h-class">
         <div class="panel-head">
+          <h2 id="h-class">Класс</h2>
+          <button class="link fine" id="class-delete" type="button">Удалить класс</button>
+        </div>
+        <div class="student">
+          <label for="class-name">Название</label>
+          <input id="class-name" type="text" autocomplete="off" placeholder="Например: 6 «Б»">
+        </div>
+        <h3 class="sub-h" id="h-pupils">Ученики с особыми потребностями</h3>
+        <div class="profiles" id="pupils" role="tablist" aria-labelledby="h-pupils"></div>
+        <button class="btn small add-pupil" id="student-add" type="button">Добавить ученика</button>
+        <p class="fine class-limits" id="class-limits" hidden></p>
+
+        <div class="panel-head card-split">
           <h2 id="h-profile">Анкета ученика</h2>
           <button class="link fine" id="student-delete" type="button">Удалить</button>
         </div>
