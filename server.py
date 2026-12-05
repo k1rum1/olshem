@@ -17,7 +17,9 @@
 """
 
 import json
+import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -33,11 +35,23 @@ MODEL = os.environ.get("OLSHEM_MODEL", "claude-opus-5-5")
 # OpenAI-совместимый провайдер: так подключается GPT-OSS 120B.
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
 LLM_MODEL = os.environ.get("LLM_MODEL", "openai/gpt-oss-120b").strip()
-LLM_TIMEOUT = 120  # секунд на один ответ модели
+LLM_TIMEOUT = 75  # секунд на один ответ модели
+# Запасные модели того же провайдера. У бесплатного тарифа предел токенов в минуту свой
+# на каждую модель: если основная занята, запрос сразу уходит запасной.
+_default_fallbacks = "openai/gpt-oss-20b,llama-3.3-70b-versatile" if "groq.com" in LLM_BASE_URL else ""
+LLM_FALLBACK_MODELS = [
+    m.strip() for m in os.environ.get("LLM_FALLBACK_MODELS", _default_fallbacks).split(",")
+    if m.strip() and m.strip() != LLM_MODEL
+]
+MAX_WAIT = 40  # столько секунд сервер сам ждёт, пока ИИ-сервис освободится
+# Глубина рассуждений для моделей GPT-OSS. Чем она ниже, тем меньше токенов уходит на запрос.
+EFFORT_REVIEW = os.environ.get("LLM_EFFORT_REVIEW", "low").strip()
+EFFORT_ADAPT = os.environ.get("LLM_EFFORT_ADAPT", "low").strip()
+EFFORT_FIX = os.environ.get("LLM_EFFORT_FIX", "medium").strip()
 
 MAX_BODY = 40_000  # байт
 MAX_TEXT = 6_000  # символов материала
-RATE_LIMIT = 20  # запросов к ИИ
+RATE_LIMIT = 60  # запросов к ИИ
 RATE_WINDOW = 600  # за столько секунд с одного адреса
 
 TYPES = {
@@ -177,7 +191,8 @@ def build_request(text, params, previous, issues):
 
 def adapt(text, params, previous, issues):
     """Переписать материал под пределы. Возвращает (текст, модель, которая ответила)."""
-    return call_model(SYSTEM, build_request(text, params, previous, issues))
+    effort = EFFORT_FIX if previous else EFFORT_ADAPT
+    return call_model(SYSTEM, build_request(text, params, previous, issues), effort)
 
 
 def review(text, params, kind, issues, note="", name=""):
@@ -197,23 +212,48 @@ def review(text, params, kind, issues, note="", name=""):
         f"План урока:\n<plan>\n{text}\n</plan>\n\n"
         f"Замечания программы:\n{found}"
     )
-    return call_model(REVIEW_SYSTEM, user)
+    return call_model(REVIEW_SYSTEM, user, EFFORT_REVIEW)
 
 
-def call_openai_compatible(system, user):
-    """Один вызов модели через OpenAI-совместимый API (GPT-OSS 120B и подобные).
+class Busy(Exception):
+    """ИИ-сервис занят: предел запросов в минуту или временный сбой. wait — через сколько секунд повторить."""
 
-    Обычный HTTP-запрос к {LLM_BASE_URL}/chat/completions, без сторонних библиотек.
-    """
-    body = json.dumps({
-        "model": LLM_MODEL,
+    def __init__(self, wait):
+        super().__init__(f"busy, retry in {wait}s")
+        self.wait = wait
+
+
+_dead_models = set()  # запасные модели, которых у провайдера нет
+_no_effort = set()  # модели, которые не приняли параметр reasoning_effort
+
+
+def retry_after(error, text):
+    """Через сколько секунд провайдер просит повторить запрос."""
+    try:
+        return max(0.5, float(error.headers.get("retry-after")))
+    except (TypeError, ValueError, AttributeError):
+        pass
+    found = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:([\d.]+)ms)?", text or "")
+    if found and any(found.groups()):
+        hours, minutes, seconds, millis = (float(x) if x else 0.0 for x in found.groups())
+        return max(0.5, hours * 3600 + minutes * 60 + seconds + millis / 1000)
+    return 5.0
+
+
+def one_call(model, system, user, effort):
+    """Один HTTP-запрос к {LLM_BASE_URL}/chat/completions, без сторонних библиотек."""
+    payload = {
+        "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "max_tokens": 4000,
         "temperature": 0.3,
-    }).encode("utf-8")
+    }
+    with_effort = bool(effort) and "gpt-oss" in model and model not in _no_effort
+    if with_effort:
+        payload["reasoning_effort"] = effort
     request = urllib.request.Request(
         LLM_BASE_URL + "/chat/completions",
-        data=body,
+        data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": "Bearer " + os.environ["LLM_API_KEY"],
@@ -227,36 +267,83 @@ def call_openai_compatible(system, user):
         with urllib.request.urlopen(request, timeout=LLM_TIMEOUT) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", "replace")[:600]
+        except Exception:
+            detail = ""
+        # В лог идёт только код ответа и модель: в тексте ошибки бывает номер организации.
+        print(f"ai {model}: http {e.code}", flush=True)
+        if e.code == 429:
+            raise Busy(retry_after(e, detail))
+        if e.code in (500, 502, 503, 504, 529):
+            raise Busy(3.0)
+        if e.code == 400 and with_effort:
+            _no_effort.add(model)
+            return one_call(model, system, user, effort)
         if e.code == 401:
             raise ApiProblem(502, "bad_key", "Ключ ИИ не принят. Проверьте LLM_API_KEY на сервере.")
         if e.code == 403:
             raise ApiProblem(502, "no_access", "ИИ-сервис отказал в доступе. Проверьте ключ и доступ к модели.")
         if e.code == 404:
-            raise ApiProblem(502, "no_model", f"Модель {LLM_MODEL} не найдена. Проверьте LLM_MODEL и LLM_BASE_URL.")
-        if e.code == 429:
-            raise ApiProblem(429, "ai_busy", "ИИ-сервис перегружен. Повторите через минуту.")
-        raise ApiProblem(502, "ai_error", f"Ошибка ИИ-сервиса ({e.code}). Повторите позже.")
+            raise ApiProblem(502, "no_model", f"Модель {model} не найдена. Проверьте LLM_MODEL и LLM_BASE_URL.")
+        if e.code == 413:
+            raise ApiProblem(413, "long_for_ai", "План слишком длинный для ИИ-сервиса. Разделите его на части.")
+        raise ApiProblem(502, "ai_error", f"Ошибка ИИ-сервиса ({e.code}). Нажмите кнопку ещё раз.")
     except (urllib.error.URLError, TimeoutError, OSError):
-        raise ApiProblem(502, "ai_offline", "Нет связи с ИИ-сервисом.")
+        raise Busy(3.0)
     except ValueError:
-        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ.")
+        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ. Нажмите кнопку ещё раз.")
 
     try:
         choice = data["choices"][0]
         result = (choice["message"].get("content") or "").strip()
     except (KeyError, IndexError, TypeError, AttributeError):
-        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ.")
+        raise ApiProblem(502, "ai_error", "ИИ-сервис вернул непонятный ответ. Нажмите кнопку ещё раз.")
     if not result:
-        raise ApiProblem(502, "empty", "ИИ вернул пустой ответ. Повторите.")
+        raise ApiProblem(502, "empty", "ИИ вернул пустой ответ. Нажмите кнопку ещё раз.")
     if choice.get("finish_reason") == "length":
         raise ApiProblem(502, "too_long", "Ответ ИИ оборвался. Сократите материал.")
-    return result, str(data.get("model") or LLM_MODEL)
+    return result, str(data.get("model") or model)
 
 
-def call_model(system, user):
+def call_openai_compatible(system, user, effort=""):
+    """Вызов модели через OpenAI-совместимый API (GPT-OSS 120B и подобные).
+
+    Если основная модель занята, запрос сразу уходит запасной. Если заняты все,
+    сервер ждёт, сколько просит провайдер, и повторяет, но не дольше MAX_WAIT секунд.
+    """
+    models = [LLM_MODEL] + LLM_FALLBACK_MODELS
+    deadline = time.monotonic() + MAX_WAIT
+    problem = None
+    while True:
+        waits = []
+        for index, model in enumerate(models):
+            if model in _dead_models:
+                continue
+            try:
+                return one_call(model, system, user, effort)
+            except Busy as busy:
+                waits.append(busy.wait)
+            except ApiProblem as e:
+                if index == 0:
+                    if e.code in ("bad_key", "no_access"):
+                        raise  # ключ один на все модели: запасные не помогут
+                    problem = e
+                elif e.code == "no_model":
+                    _dead_models.add(model)
+        if not waits:
+            raise problem or ApiProblem(502, "ai_error", "ИИ-сервис не ответил. Нажмите кнопку ещё раз.")
+        wait = min(waits)
+        if time.monotonic() + wait > deadline:
+            seconds = max(1, min(120, math.ceil(wait)))
+            raise ApiProblem(429, "ai_busy", "ИИ-сервис занят. Повторите через минуту.", retry_after=seconds)
+        time.sleep(wait + 0.3)
+
+
+def call_model(system, user, effort=""):
     """Один вызов модели. Возвращает (текст, модель, которая ответила)."""
     if llm_enabled():
-        return call_openai_compatible(system, user)
+        return call_openai_compatible(system, user, effort)
 
     import anthropic
 
@@ -280,7 +367,7 @@ def call_model(system, user):
     except anthropic.NotFoundError:
         raise ApiProblem(502, "no_model", f"Модель {MODEL} не найдена. Проверьте OLSHEM_MODEL.")
     except anthropic.RateLimitError:
-        raise ApiProblem(429, "ai_busy", "ИИ-сервис перегружен. Повторите через минуту.")
+        raise ApiProblem(429, "ai_busy", "ИИ-сервис занят. Повторите через минуту.", retry_after=20)
     except anthropic.BadRequestError as e:
         raise ApiProblem(502, "bad_request", f"ИИ-сервис отклонил запрос: {e.message}")
     except anthropic.APIStatusError as e:
@@ -299,9 +386,9 @@ def call_model(system, user):
 
 
 class ApiProblem(Exception):
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, retry_after=0):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -362,7 +449,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.handle_ai(route)
         except ApiProblem as e:
-            self.send_json(e.status, {"error": e.code, "message": e.message})
+            payload = {"error": e.code, "message": e.message}
+            if e.retry_after:
+                payload["retry_after"] = e.retry_after
+            self.send_json(e.status, payload)
         except Exception as e:  # не роняем сервер и не показываем детали наружу
             print(f"adapt failed: {type(e).__name__}: {e}", flush=True)
             self.send_json(500, {"error": "server", "message": "Ошибка сервера. Повторите."})
@@ -389,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         previous = str(data.get("previous") or "").strip()[:MAX_TEXT]
         issues = [str(x)[:300] for x in (data.get("issues") or [])][:12] if previous else []
         if not allowed(self.client_ip()):
-            raise ApiProblem(429, "rate", "Слишком много запросов. Подождите несколько минут.")
+            raise ApiProblem(429, "rate", "Слишком много запросов с вашего адреса. Подождите несколько минут.")
         if route == "/api/review":
             kind = str(data.get("kind") or "").strip()[:80]
             found = [str(x)[:300] for x in (data.get("issues") or [])][:12]

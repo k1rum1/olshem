@@ -180,7 +180,7 @@ function phraseWord(n) {
 }
 
 function verdict(result) {
-  if (!result.total) return 'В материале нет фраз';
+  if (!result.total) return 'Допишите задания полными фразами';
   if (!hardCount(result)) return 'Правила замечаний не нашли';
   const first = result.sentences.filter((s) => s.kind !== 'heading').findIndex((s) => s.status !== 'ok');
   return `Первая трудная фраза — ${first + 1}-я`;
@@ -189,15 +189,18 @@ function verdict(result) {
 function renderFigure(caption, source, result, animate) {
   const hard = hardCount(result);
   const share = result.total ? hard / result.total : 0;
-  const tone = hard === 0 ? 'good' : share <= 1 / 3 ? 'mid' : 'bad';
+  const empty = result.total === 0; // только заголовки или отдельные слова
+  const tone = empty ? 'mid' : hard === 0 ? 'good' : share <= 1 / 3 ? 'mid' : 'bad';
   const figure = el('div', `figure ${tone}`);
   const cap = el('div', 'cap');
   cap.append(el('span', null, caption));
   if (source) cap.append(el('span', null, source));
   // Ноль и полную полоску не показываем: «замечаний нет» не значит «ошибок нет».
   const clean = hard === 0 && result.total > 0;
-  const number = el('div', 'num', clean ? `${result.total} ${phraseWord(result.total)}` : `${hard} из ${result.total}`);
-  const unit = clean ? 'проверено по шести правилам' : 'фраз выходят за пределы анкеты';
+  const number = el('div', 'num', empty ? 'Нет фраз' : clean ? `${result.total} ${phraseWord(result.total)}` : `${hard} из ${result.total}`);
+  const unit = empty
+    ? 'правила проверяют фразы, а здесь только заголовки или отдельные слова'
+    : clean ? 'проверено по шести правилам' : 'фраз выходят за пределы анкеты';
   const limit = clean
     ? 'Это не значит, что ошибок нет. Смысл и темп оценивает педагог'
     : 'Правила видят не всё. Смысл и темп оценивает педагог';
@@ -205,7 +208,7 @@ function renderFigure(caption, source, result, animate) {
   const fill = el('i');
   bar.append(fill);
   bar.setAttribute('aria-hidden', 'true');
-  bar.hidden = clean;
+  bar.hidden = clean || empty;
   figure.append(cap, number, el('div', 'unit', unit), bar, el('div', 'verdict', verdict(result)), el('div', 'limit', limit));
   figure.setAttribute('role', 'group');
   figure.setAttribute('aria-label', `${caption}: ${number.textContent} ${unit}. ${verdict(result)}`);
@@ -258,7 +261,9 @@ function renderSheet(result, animate, mini) {
   const fixes = el('div', 'fixes');
   if (mini) fixes.hidden = true;
   fixes.append(el('h4', null, 'Что поправить'));
-  if (!result.fixes.length && !result.tips.length) {
+  if (!result.total) {
+    fixes.append(el('p', null, 'Проверять нечего: в материале нет фраз.'));
+  } else if (!result.fixes.length && !result.tips.length) {
     fixes.append(el('p', 'clean', 'По правилам этого профиля замечаний нет.'));
   } else {
     const list = el('ul');
@@ -312,15 +317,28 @@ function clearResult() {
   state.original = null;
   state.adapted = null;
   setProgress('');
+  adviceRun++;
   $('advice').hidden = true;
   renderResult(false);
 }
 
-function setProgress(message, isError) {
+let ticker = 0;
+
+// live: рядом с сообщением идёт счётчик секунд, чтобы было видно, что работа не встала.
+function setProgress(message, isError, live) {
+  clearInterval(ticker);
   const node = $('progress');
   node.hidden = !message;
   node.textContent = message;
   node.classList.toggle('error', Boolean(isError));
+  if (!message || !live) return;
+  const clock = el('span', 'clock');
+  clock.setAttribute('aria-hidden', 'true');
+  node.append(clock);
+  const started = Date.now();
+  ticker = setInterval(() => {
+    clock.textContent = ` · ${Math.round((Date.now() - started) / 1000)} с`;
+  }, 1000);
 }
 
 function toResult() {
@@ -340,22 +358,41 @@ function check(animate = true) {
 
 // Советы ИИ по плану. В запрос уходит анкета целиком: имя ученика, заключение ПМПК,
 // тип трудностей и пределы. Для реальных детей нужно согласие родителей.
+// Ошибки, при которых повторять тот же запрос бесполезно.
+const FINAL_ERRORS = new Set(['long_text', 'long_for_ai', 'too_big', 'bad_input', 'empty_text', 'no_key', 'bad_key', 'no_access']);
+let adviceRun = 0; // номер последнего запроса советов: ответы на старые запросы не показываем
+
 async function askAdvice(text, result) {
   const box = $('advice');
+  const run = ++adviceRun;
   box.hidden = true;
-  if (!state.ai) return;
-  box.replaceChildren(el('h3', null, 'Советы ИИ'), el('p', null, 'ИИ читает план'));
+  if (!state.ai || !result.total) return;
+  const status = el('p', null, 'ИИ читает план');
+  box.replaceChildren(el('h3', null, 'Советы ИИ'), status);
   box.hidden = false;
   try {
     const kind = PROFILES.find((x) => x.id === state.profileId).title;
-    const data = await post('/api/review', {
+    const data = await askAI('/api/review', {
       text, params: normalizeParams(state.params), kind,
       name: $('student-name').value.trim(), note: $('student-note').value.trim(), issues: summarizeIssues(result),
+    }, (left) => {
+      if (run === adviceRun) status.textContent = `ИИ-сервис занят. Повтор через ${left} с`;
+    }, () => {
+      if (run === adviceRun) status.textContent = 'ИИ читает план';
     });
+    if (run !== adviceRun) return;
     box.replaceChildren(el('h3', null, 'Советы ИИ'));
     for (const line of String(data.text).split(/\n+/)) if (line.trim()) box.append(el('p', null, line.trim()));
   } catch (error) {
-    box.replaceChildren(el('h3', null, 'Советы ИИ'), el('p', null, error.message));
+    if (run !== adviceRun) return;
+    const line = el('p', null, `${error.message} `);
+    if (!FINAL_ERRORS.has(error.code)) {
+      const again = el('button', 'link', 'Спросить ещё раз');
+      again.type = 'button';
+      again.addEventListener('click', () => askAdvice(text, result));
+      line.append(again);
+    }
+    box.replaceChildren(el('h3', null, 'Советы ИИ'), line);
   }
 }
 
@@ -381,6 +418,7 @@ function showExample(animate = true) {
     result: analyze(sample.adapted, state.params),
     source: 'пример подготовлен заранее',
   };
+  adviceRun++;
   $('advice').hidden = true;
   setProgress(`Показан пример для типа «${profile.title}». Он написан заранее, а не сгенерирован сейчас.`);
   renderResult(animate);
@@ -390,14 +428,47 @@ function showExample(animate = true) {
 // ---------- ИИ: пишет модель, проверяют правила ----------
 
 async function post(url, payload) {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    const offline = new Error('Нет связи с сервером. Проверьте интернет и нажмите кнопку ещё раз.');
+    offline.code = 'offline';
+    throw offline;
+  }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || 'Не удалось получить ответ ИИ.');
+  if (!response.ok) {
+    const problem = new Error(data.message || 'Не удалось получить ответ ИИ. Нажмите кнопку ещё раз.');
+    problem.code = data.error || '';
+    problem.retryAfter = Number(data.retry_after) || 0;
+    throw problem;
+  }
   return data;
+}
+
+const BUSY_RETRIES = 3; // сколько раз страница сама повторит запрос, если ИИ-сервис занят
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Запрос к ИИ с автоповтором. Сервер уже ждал сам; если ИИ-сервис всё ещё занят,
+// страница показывает обратный отсчёт и повторяет запрос.
+async function askAI(url, payload, onWait, onResume, retries = BUSY_RETRIES) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await post(url, payload);
+    } catch (error) {
+      if (error.code !== 'ai_busy' || attempt >= retries) throw error;
+      const seconds = Math.min(30, Math.max(3, Math.ceil(error.retryAfter || 5)));
+      for (let left = seconds; left > 0; left--) {
+        if (onWait) onWait(left);
+        await sleep(1000);
+      }
+      if (onResume) onResume();
+    }
+  }
 }
 
 async function adaptWithAI() {
@@ -408,6 +479,7 @@ async function adaptWithAI() {
   syncButtons();
   state.original = { text, result: analyze(text, params) };
   state.adapted = null;
+  adviceRun++;
   $('advice').hidden = true;
   renderResult(true);
   toResult();
@@ -417,10 +489,17 @@ async function adaptWithAI() {
   let issues = [];
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
-      setProgress(round === 1
+      const label = round === 1
         ? 'ИИ переписывает план'
-        : `Попытка ${round}: правила нашли нарушения, ИИ исправляет`);
-      const data = await post('/api/adapt', { text, params, previous, issues });
+        : `Попытка ${round}: правила нашли нарушения, ИИ исправляет`;
+      setProgress(label, false, true);
+      const data = await askAI(
+        '/api/adapt',
+        { text, params, previous, issues },
+        (left) => setProgress(`ИИ-сервис занят. Повтор через ${left} с`),
+        () => setProgress(label, false, true),
+        best ? 1 : BUSY_RETRIES, // одна версия уже есть: долго ждать доработку незачем
+      );
       const result = analyze(data.text, params);
       if (!best || result.score > best.result.score) best = { text: data.text, result, round };
       if (result.score === 100) break;
@@ -432,8 +511,13 @@ async function adaptWithAI() {
       ? 'Готово: по шести правилам замечаний нет. Смысл проверьте сами.'
       : 'ИИ не уложился во все пределы. Остаток замечаний поправьте вручную.');
   } catch (error) {
-    if (best) state.adapted = { text: best.text, result: best.result, source: 'ИИ + правила' };
-    setProgress(error.message, true);
+    if (best) {
+      // Хотя бы одна версия готова: показываем её, а не ошибку.
+      state.adapted = { text: best.text, result: best.result, source: `ИИ + правила, попыток: ${best.round}` };
+      setProgress(`Показана готовая версия, доработать её ИИ не успел. ${error.message}`);
+    } else {
+      setProgress(error.message, true);
+    }
   } finally {
     state.busy = false;
     syncButtons();

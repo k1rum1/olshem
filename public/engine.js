@@ -84,7 +84,9 @@ export function countActions(sentence) {
 function blockKind(line) {
   if (/^\s*(?:\d+[.)]|[-•–—*])\s+/.test(line)) return 'step';
   const w = words(line).length;
-  if (w > 0 && w <= 6 && !/[.!?…]\s*$/.test(line)) return 'heading';
+  // Короткая строка без точки — заголовок. Но если в ней есть действие («Нарисуй схему»),
+  // это задание, и его надо проверять.
+  if (w > 0 && w <= 6 && !/[.!?…]\s*$/.test(line)) return countActions(line) > 0 ? 'para' : 'heading';
   return 'para';
 }
 
