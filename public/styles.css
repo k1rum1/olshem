@@ -1,23 +1,24 @@
-/* Olshem. Мир: рабочий стол учителя днём — светлая столешница, лист бумаги, маркер и красная ручка.
+/* Olshem. Мир: вечерний стол учителя — тёмная столешница, белый лист, маркер и красная ручка.
    Хром тихий и нейтральный, весь цвет живёт на листе. Отступы на сетке 4px. */
 :root {
-  --deep: #ffffff;
-  --bg: #f3f1ec;
-  --card: #ffffff;
-  --raised: #f1eee7;
-  --raised-2: #e7e3da;
-  --hair: rgba(31, 27, 22, 0.1);
-  --hair-2: rgba(31, 27, 22, 0.2);
-  --text: #1f1b16;
-  --text-2: #4d463d;
-  --text-3: #756d62;
-  --accent: #2f5bd7; /* синие чернила: выбор и фокус */
-  --pos: #15803d;
-  --warn: #b45309;
-  --neg: #c62828;
+  /* тёплая тёмная шкала */
+  --deep: #12110f;
+  --bg: #161513;
+  --card: #1c1a18;
+  --raised: #262421;
+  --raised-2: #2e2b27;
+  --hair: rgba(239, 233, 222, 0.08);
+  --hair-2: rgba(239, 233, 222, 0.14);
+  --text: #efe9de;
+  --text-2: #aaa398;
+  --text-3: #8a847a;
+  --accent: #8fb0ff; /* синие чернила: выбор и фокус */
+  --pos: #4cc38a;
+  --warn: #e0a23a;
+  --neg: #e5484d;
   /* лист бумаги */
-  --paper: #fdfbf6;
-  --paper-raised: #f1ece2;
+  --paper: #fdfbf7;
+  --paper-raised: #efe9df;
   --paper-hair: rgba(31, 27, 22, 0.1);
   --ink: #1f1b16;
   --ink-2: #5e554a;
@@ -30,7 +31,7 @@
   --sans: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -77,7 +78,7 @@ p { font-weight: 400; }
 .student { display: grid; gap: 8px; margin-top: 16px; }
 .student label { font-size: 14px; line-height: 20px; color: var(--text-3); }
 .student label:not(:first-child) { margin-top: 4px; }
-.student input, .student textarea { border-color: var(--hair-2) !important; width: 100%; min-height: 0; font: 400 16px/24px var(--sans); color: var(--text); background: var(--card); border: 1px solid var(--hair); border-radius: 8px; padding: 8px 12px; resize: vertical; }
+.student input, .student textarea { border-color: var(--hair-2) !important; width: 100%; min-height: 0; font: 400 16px/24px var(--sans); color: var(--text); background: var(--raised); border: 1px solid var(--hair); border-radius: 8px; padding: 8px 12px; resize: vertical; }
 .student input::placeholder, .student textarea::placeholder { color: var(--text-3); }
 .student :is(input, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sub-h { margin-top: 24px; font-size: 14px; line-height: 20px; font-weight: 400; color: var(--text-3); }
@@ -111,7 +112,7 @@ p { font-weight: 400; }
 .chip[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--hair-2); }
 
 /* лист */
-.sheet { background: var(--paper); color: var(--ink); border: 1px solid var(--hair-2); border-radius: 8px; box-shadow: 0 1px 2px rgba(31, 27, 22, 0.06); }
+.sheet { background: var(--paper); color: var(--ink); border: 1px solid var(--hair-2); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); }
 .sheet.edit { margin-top: 16px; }
 textarea { display: block; width: 100%; min-height: 248px; border: 0; background: transparent; color: var(--ink); font: 400 18px/28px var(--sans); padding: 24px; resize: vertical; border-radius: 4px; }
 textarea::placeholder { color: var(--ink-3); }
@@ -121,7 +122,7 @@ textarea::placeholder { color: var(--ink-3); }
 .btn:hover:not(:disabled) { background: var(--raised-2); }
 .btn:active:not(:disabled) { transform: scale(0.98); }
 .btn.primary { background: var(--text); border-color: var(--text); color: var(--bg); }
-.btn.primary:hover:not(:disabled) { background: #000000; border-color: #000000; }
+.btn.primary:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
 .btn.ghost { background: transparent; }
 .btn.ghost:hover:not(:disabled) { background: var(--raised); }
 .btn.small { height: 36px; padding: 0 16px; font-size: 14px; }
